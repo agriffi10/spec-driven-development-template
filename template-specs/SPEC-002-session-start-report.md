@@ -447,8 +447,11 @@ entries of its own, so the `hooks` block is merged into it rather than copied ov
 - [ ] Owed to the merge, and settled on `main`. That the second command resolves to the one commit
       carrying this change cannot settle before the push, because that commit does not exist until
       the pull request has merged, so this criterion is recorded as owed
-      (`docs/process/session-rhythm.md`) and is named as owed in the pull request's body. Its
-      premise is that pull requests in this repository are squash-merged, so that the whole of this
+      (`docs/process/session-rhythm.md`). That rule holds a merge on a criterion that a green CI run
+      on the branch settles. This criterion can settle only on `main`, after the merge, so it holds
+      the spec's completion and not the merge. The pull request's body lists it under Owed with
+      exactly that note, so that the template's line `every Owed item above is settled` is not read
+      as covering it. Its premise is that pull requests in this repository are squash-merged, so that the whole of this
       change reaches `main` as one commit. Once the pull request has merged, the second command,
       run against `origin/main` in an up-to-date clone of this repository, prints the object name of
       one commit, and `git show --name-only` of that commit lists `scripts/hooks/session-start.sh`
