@@ -75,6 +75,13 @@ template repository itself.
   change.
 - **A timeout on the linter.** A commit whose `scripts/docs-lint.sh` never returns holds the push
   until it is interrupted.
+- **A repository with a filter that fetches.** Exporting the commit checks its files out, and a
+  checkout runs the filters the repository configures: a smudge filter set in a throwaway
+  repository's configuration ran during an export of a commit with a file under it, on git 2.54.0.
+  In a repository whose filter fetches, of which git-lfs is the usual one, the export can therefore
+  contact the network during a push. Nothing in this spec prevents or detects that. FR-001's
+  criterion about remotes covers the git subcommands the gate itself calls, not what a configured
+  filter does.
 - **A push made with `git push --no-verify`.** git skips every `pre-push` hook for it, so the wrapper,
   the gate and the PR queue's hook do not run and nothing is printed. That is inherent to a hook on
   the pushing side (D1) and is the same limit the queue's hook already has. Nothing in this spec
@@ -108,12 +115,27 @@ example `git push origin other-branch`). `scripts/docs-lint.sh` and the generato
 tree with `find` and never call git, so they run correctly in an exported copy of a commit: the
 linter exits 0 over an exported copy of this repository at commit `08643d9`. How the commit is
 exported is the builder's choice, under one constraint that is observable and is tested: the exported
-tree holds every tracked file of the commit, as git checks it out. `git archive` does not meet it. It
+tree holds every tracked file of the commit, as git checks it out. The constraint has three parts, and
+FR-001 tests each. First, no marked path is dropped or rewritten. `git archive` fails this part: it
 drops every path marked `export-ignore`, which would let a commit pass by hiding the file that fails,
-and it rewrites files marked `export-subst`. A checkout through a temporary index does meet it and
-leaves `git status`, the branch and tag refs and `git worktree list` unchanged, including from a hook
-in a linked worktree; that was run in a throwaway repository with a file under each of those two
-attributes. "As git checks it out" is
+and it rewrites files marked `export-subst`. Second, the attributes that govern the exported bytes are
+the commit's own and not the pushing worktree's, so an uncommitted `.gitattributes` edit does not
+change the export. Third, the export holds every tracked file when the pushing repository has a sparse
+checkout. "A checkout through a temporary index" does not meet the constraint by that name, because
+its spellings differ on the second and third parts. Three spellings were run from the pushing worktree
+of a throwaway repository on git 2.54.0, over a commit that tracks three files, one of them two lines
+with LF endings, which is 4 bytes in a fresh checkout of the commit. With an uncommitted
+`.gitattributes` line that sets `eol=crlf` on that file, `git read-tree` followed by
+`git checkout-index -a --prefix=<directory>/` wrote the file as 6 bytes, and the other two spellings
+wrote 4. With a sparse checkout that leaves one of the three files out of the working tree,
+`git read-tree --reset -u` with `GIT_WORK_TREE` set to the export directory wrote 2 files, and the
+other two spellings wrote 3. The one spelling that passed both, `git read-tree` followed by
+`git checkout-index -a` with `GIT_WORK_TREE` set to the export directory, was also run by a real
+`pre-push` hook during a push from a linked worktree, over a commit with a file under each of
+`export-ignore` and `export-subst`: the export held both files, the second with the checksum it has in
+a fresh checkout, and `git status`, the branch and tag refs and `git worktree list` were unchanged in
+both worktrees. That spelling is evidence that the constraint can be met, and it is not a requirement
+to use it. "As git checks it out" is
 the honest wording: a file under an `ident` or `eol` attribute is checked out with other bytes than
 the commit stores, in the exported tree exactly as in anyone's working tree, so the linter sees what a
 checkout of that commit holds.
@@ -157,7 +179,8 @@ is proved by defeating each check in turn.
 **Technical constraints.**
 
 - Every new script is POSIX `sh` with no dependency beyond git and the standard utilities the
-  existing scripts already use. The gate makes no network call.
+  existing scripts already use. The gate itself calls no git subcommand that contacts a remote; what
+  a filter the repository configures does during the export is a known limit (*Out of Scope*).
 - **The signal rule.** `scripts/signal-test.sh` runs in CI in this repository and holds every tracked
   file under `scripts/` that contains a `trap` to exactly two lines, `trap '<cleanup>' EXIT` followed
   by one column-0 `trap 'exit N' HUP INT PIPE TERM`, and it runs a copy of each such script from the
@@ -220,11 +243,24 @@ including a signal. A push that passes prints nothing at all.
       file is marked `export-ignore` in a committed `.gitattributes` is still refused, with the
       linter's text about that file; and a stub linter that prints a checksum of a tracked file marked
       `export-subst` prints the checksum that file has in a fresh checkout of the commit.
+- [ ] The attributes that govern the exported bytes are the commit's own, not the pushing worktree's:
+      with an uncommitted `.gitattributes` line in the pushing worktree that sets `eol=crlf` on a
+      tracked two-line file which the commit stores with LF endings and gives no `eol` attribute (the
+      test asserts first that `git check-attr eol` run in the pushing worktree reports `crlf` for that
+      file, so the uncommitted line is in force there), a push of the commit, whose stub linter
+      prints the file's size in bytes and exits 1, is refused with a line giving 4, the size the file
+      has in a fresh checkout of the commit, and not 6.
+- [ ] The exported tree holds every tracked file when the pushing repository has a sparse checkout:
+      with `git sparse-checkout set` leaving one tracked file out of the pushing worktree while
+      keeping `scripts/` in it, so that the wrapper still finds the gate (the test asserts first that
+      the file is absent from the working tree and that `git ls-files` still lists it), a push of a
+      failing commit whose failing file is that file is refused, with the linter's text about that
+      file.
 - [ ] Two branch refs pushed at the same failing commit produce one refusal block that names both
       branches, and that commit's linter ran exactly once (asserted with a stub linter that records
       each run).
 - [ ] A push of two branches at different commits, one failing and one passing, is refused; the
-      refusal names the failing branch and does not name the passing one.
+      refusal's `Refused ref(s):` line names the failing branch and does not name the passing one.
 - [ ] After an allowed push and after a refused push, the directory `TMPDIR` points at holds nothing
       the gate created.
 - [ ] For each of `HUP`, `INT`, `PIPE` and `TERM`: with the gate run directly in the foreground over a
@@ -242,11 +278,14 @@ including a signal. A push that passes prints nothing at all.
 - [ ] A gate run changes nothing in the repository: `git status --porcelain`,
       `git for-each-ref refs/heads refs/tags` and `git worktree list` in the pushing worktree are
       identical before and after an allowed push and before and after a refused one.
-- [ ] The gate makes no network call: with the gate run directly (not through a push, because git puts
-      its own directory first on a hook's `PATH` and a shim would see nothing the gate does) and a
+- [ ] The gate itself calls no git subcommand that contacts a remote: with the gate run directly (not
+      through a push, because git puts its own directory first on a hook's `PATH` and a shim would
+      see nothing the gate does) and a
       `git` placed first on `PATH` that records its arguments and then runs the real one, a run over a
       failing commit and one over a passing commit each record at least one git call and record no
-      `fetch`, `pull`, `push`, `ls-remote`, `remote` or `clone` subcommand.
+      `fetch`, `pull`, `push`, `ls-remote`, `remote` or `clone` subcommand. (What a filter the
+      repository configures does during the export is outside this criterion, and is named in
+      *Out of Scope*.)
 - [ ] The shipped linter runs correctly in the exported tree: in a throwaway repository holding the
       shipped `scripts/docs-lint.sh`, `scripts/frontmatter.awk` and `scripts/gen-index.sh` and a
       minimal conformant tree that carries a `CLAUDE.md` and a `docs/process/` with its router (the
@@ -299,8 +338,8 @@ go out first.
       `(delete)` and whose local object name is one the repository does not have, the gate exits 1 and
       standard error carries `PUSH REFUSED — the commit being pushed could not be exported for linting.`
       and the branch.
-- [ ] A push of a tag and a failing branch together is refused, and the refusal names the branch and
-      not the tag.
+- [ ] A push of a tag and a failing branch together is refused, and the refusal's `Refused ref(s):`
+      line names the branch and does not name the tag.
 - [ ] With `DOCS_LINT_BYPASS=1`, a push of a failing commit is allowed, standard error carries exactly
       one line from the gate, `pre-push: DOCS_LINT_BYPASS=1 — docs-lint check skipped`, and no linter
       is run (asserted with the recording stub).
@@ -444,7 +483,10 @@ this queue's lock and base check are not enforced through that hook, and the onl
 is the next run of the queue installer.
 
 `scripts/pr-queue/pre-push` is not changed in behaviour. Its header comment says the wrapper `exec`s
-it, which stops being true, so comment lines in that file may be corrected and nothing else may.
+it, which stops being true, so comment lines in that file may be corrected and nothing else may. The
+queue's corpus, `scripts/pr-queue-test.sh`, states the same retired arrangement in one comment, which
+begins on line 368 at commit `08643d9`: that the wrapper's exec-if-present is what lets a push through
+once the queue directory is gone. That comment is corrected, and nothing else in that file changes.
 
 #### Acceptance Criteria:
 
@@ -491,11 +533,16 @@ it, which stops being true, so comment lines in that file may be corrected and n
       `The block in that hook is current.`, and the block it prints carries that same queue; over a
       foreign hook with no block it prints the block with `sdd_q=''`.
 - [ ] With both installed, a push by the lock holder of a failing commit on a fresh base is refused;
-      standard error carries the docs-lint refusal and does not carry `PR queue lock`.
+      standard error carries the docs-lint refusal and does not carry the queue's lock refusal, which
+      is the line `PUSH REFUSED — you do not hold the PR queue lock.` as the opening of this section
+      defines it.
 - [ ] With both installed, a push of a passing commit by a session that does not hold the lock is
       refused with the queue's lock refusal, naming the refused branch (which shows the queue's hook
-      received the ref list after the gate had read it), and standard error does not carry
-      `docs-lint`.
+      received the ref list after the gate had read it), and standard error carries none of the
+      gate's three `PUSH REFUSED` lines, which are the first lines of the three blocks under
+      *API / Interface Contract*, *Refusal text*. (The assertion is on those lines and not on the
+      word `docs-lint`, because the queue's lock refusal prints the queue directory's path, and a
+      path may contain any word.)
 - [ ] With both installed, a push of a failing commit by a session that does not hold the lock is
       refused, and standard error carries both the docs-lint refusal and the queue's lock refusal.
 - [ ] With both installed, a push by the lock holder of a passing commit on a fresh base is allowed,
@@ -513,6 +560,11 @@ it, which stops being true, so comment lines in that file may be corrected and n
 - [ ] The diff of `scripts/pr-queue/pre-push` against commit `08643d9`, in the payload and at the
       root, changes only lines that begin with `#`, and no comment line in it still says the wrapper
       `execs` it.
+- [ ] The diff of `scripts/pr-queue-test.sh` against commit `08643d9`, in the payload and at the
+      root, changes only lines that begin with `#`, and no comment in the file still says that the
+      wrapper's exec-if-present lets a push through: the file no longer contains `exec-if-present`.
+      (At commit `08643d9` the phrase is on line 368 of each copy and nowhere else in the file, so
+      the check can fail.)
 - [ ] `sh scripts/pr-queue-test.sh` and `sh scripts/pr-queue/install-test.sh` exit 0, the sweep
       included, and no case name either runner reported at commit `08643d9` is missing from what it
       reports now.
@@ -534,6 +586,12 @@ A sub-run that fails for a reason other than its case going red is the way a swe
 the sweep guards it by name: an edit that does not land, a mutant that does not parse, and a sub-run
 that ends without reporting on the case it was asked for each fail the run.
 
+The corpus has three seams, each an environment variable named as the two existing corpora name
+theirs (*API / Interface Contract*). The sweep points a sub-run at a mutant with `HOOKS_TEST_SRC` and
+keeps that sub-run from sweeping in turn with `HOOKS_TEST_NO_SWEEP=1`. `HOOKS_TEST_FLOOR=1` applies
+the case floor to a filtered run, which the floor otherwise leaves alone; it is how a run under the
+floor is produced without editing the script.
+
 `.claude/settings.json` gains two `permissions.allow` entries, for the corpus only, in the forms the
 file already uses. The installer gets none (D6).
 
@@ -545,9 +603,14 @@ file already uses. The installer gets none (D6).
       parsed with `sh -n`, and a script that does not parse stops the run with a `FAIL` line naming it.
 - [ ] `sh scripts/hooks-test.sh <substring>` runs only the matching cases, and a substring that
       matches no case exits non-zero with text containing `matched no case`.
-- [ ] An unfiltered run in which fewer cases ran than the `CASES_MIN` constant in the script exits
-      non-zero with text containing `against a floor of` and the constant's value; `CASES_MIN` is two
-      below the number of cases the script ships.
+- [ ] A run held to the floor in which fewer cases ran than the `CASES_MIN` constant in the script
+      exits non-zero with text containing `against a floor of` and the constant's value. Every
+      unfiltered run is held to the floor, and `HOOKS_TEST_FLOOR=1` holds a filtered run to it as
+      well, which is the run this criterion is tested with:
+      `HOOKS_TEST_FLOOR=1 sh scripts/hooks-test.sh <substring>`, with a substring that matches one
+      case, exits non-zero with that text, and the same command without the variable exits 0, so the
+      refusal can only have come from the floor. `CASES_MIN` is two below the number of cases the
+      script ships.
 - [ ] The corpus never touches the checkout it is run from: the invoking repository's hooks directory
       and `git status --porcelain` are identical before and after a full run.
 - [ ] The corpus writes nothing under the user's home: run with `HOME` pointing at an empty directory,
@@ -557,13 +620,14 @@ file already uses. The installer gets none (D6).
 - [ ] The sweep plants at least these mutations, each naming the cases it must break: the bypass test;
       the `refs/heads/` filter (the tag exemption); the deletion exemption; the no-linter exemption;
       the refusal on linter exit 1; the refusal on any other non-zero exit; the refusal on a commit
-      that cannot be read or exported; exporting the commit rather than the working tree; linting one
-      commit once; the gate's final exit status; the wrapper giving the queue's hook the ref list; the
-      wrapper's test for the gate's presence; the pasted block giving the queue's hook the ref list;
-      the gate installer's foreign-hook rule; the queue installer's foreign-hook rule; the gate
-      installer's relative `core.hooksPath` refusal; the gate installer keeping the queue a wrapper
-      names (a mutant that writes `Q=''` over it); and the queue installer's comparison of a pasted
-      block's `sdd_q=` line (a mutant that calls every block current).
+      that cannot be read or exported; exporting the commit rather than the working tree; exporting
+      with the commit's own attributes (a mutant whose export follows the pushing worktree's);
+      linting one commit once; the gate's final exit status; the wrapper giving the queue's hook the
+      ref list; the wrapper's test for the gate's presence; the pasted block giving the queue's hook
+      the ref list; the gate installer's foreign-hook rule; the queue installer's foreign-hook rule;
+      the gate installer's relative `core.hooksPath` refusal; the gate installer keeping the queue a
+      wrapper names (a mutant that writes `Q=''` over it); and the queue installer's comparison of a
+      pasted block's `sdd_q=` line (a mutant that calls every block current).
 - [ ] A plant whose edit does not change exactly one line, or whose mutant does not parse, fails the
       run rather than counting as a broken case.
 - [ ] A plant counts as broken only when the case it names reports `FAIL` in the sub-run; a sub-run
@@ -684,12 +748,28 @@ person installs the gate once in each clone.
       `sh scripts/hooks/install.sh` once per clone, and does not have Claude run it.
 - [ ] `.claude/skills/spec-driven/SKILL.md`, upgrading: a paragraph beginning
       `**Updating a repo scaffolded before the pre-push gate**` gives a command that resolves the
-      template commit or commits to apply (a `git log -S` lookup on a phrase this change introduces,
-      as the paragraph for #27 does, since a commit cannot name its own SHA); says to merge the two
+      template commit to apply: a `git log -S` lookup on a phrase this change introduces to that
+      file, limited to the path `.claude/skills/spec-driven/SKILL.md` as the lookup in the paragraph
+      for #27 is, since a commit cannot name its own SHA. The path limit is part of the criterion,
+      because this spec's own file has carried the paragraph's opening phrase since commit `00b0c60`,
+      so the lookup without the limit resolves to that commit: at commit `c72d4f8`,
+      `git log --oneline -S'Updating a repo scaffolded before the pre-push gate'` prints one line,
+      for `00b0c60`, and the same command ending in `-- .claude/skills/spec-driven/SKILL.md` prints
+      nothing. The paragraph also says to merge the two
       permission entries into `.claude/settings.json` by hand; says to make the three new scripts
       executable; says a person runs `sh scripts/hooks/install.sh` once in every clone and that a
       clone with the PR queue installed keeps its queue; and gives the one `CLAUDE.md` line to bring
-      up by hand.
+      up by hand. This criterion settles before the push: it is about what the paragraph carries, not
+      about what its command resolves to.
+- [ ] Owed to the merge, and settled on `main`. That the paragraph's lookup resolves to the one
+      commit carrying this change cannot settle before the push, because that commit does not exist
+      until the pull request has merged, so this criterion is recorded as owed
+      (`docs/process/session-rhythm.md`) and is named as owed in the pull request's body. Its
+      premise is that pull requests in this repository are squash-merged, so that the whole of this
+      change reaches `main` as one commit. Once the pull request has merged, the paragraph's lookup,
+      run against `origin/main` in an up-to-date clone of this repository, prints the object name of
+      one commit, and `git show --name-only` of that commit lists `scripts/hooks/pre-push-gate` and
+      `.claude/skills/spec-driven/SKILL.md`. The spec is not set `Completed` until this is settled.
 - [ ] `scripts/sync-from-skill.sh` makes the three new scripts executable; in the payload and at the
       root each of the three has its executable bit set.
 - [ ] After `sh scripts/sync-from-skill.sh`, `sh scripts/check-mirror.sh` exits 0, and `git ls-files`
@@ -778,6 +858,10 @@ sh scripts/pr-queue/install.sh [branch-regex]    (usage and exit statuses unchan
   by the second-line marker
 
 sh scripts/hooks-test.sh [case-name-substring]
+  env     HOOKS_TEST_SRC=<dir>     take hooks/ and pr-queue/ from <dir> (the sweep uses this)
+          HOOKS_TEST_NO_SWEEP=1    run the cases only
+          HOOKS_TEST_FLOOR=1       hold a filtered run to the case floor too (the floor's own
+                                   test uses this)
   exit    0 every case and every plant passed · non-zero otherwise, including a filter that
           matched no case ("matched no case"), a run under the floor ("against a floor of
           <CASES_MIN>"), a plant that did not bite ("FAIL  plant <name>"), and a signal
@@ -894,6 +978,14 @@ unwritable hooks directory, `could not be written`; outside a checkout,
 - `TMPDIR`: honoured by the gate for the exported tree and by `scripts/hooks-test.sh` for its
   throwaway repositories, as the existing scripts honour it.
 - `CASES_MIN` in `scripts/hooks-test.sh`: a constant, with its reasoning in a comment beside it.
+- `HOOKS_TEST_SRC=<dir>`: read by `scripts/hooks-test.sh`. It takes `hooks/` and `pr-queue/` from
+  `<dir>` and not from the `scripts/` directory the corpus is in. The sweep uses it to run cases
+  against a mutant, as `PR_QUEUE_TEST_SRC` does for `scripts/pr-queue-test.sh`.
+- `HOOKS_TEST_NO_SWEEP=1`: read by `scripts/hooks-test.sh`. It runs the cases only, as
+  `PR_QUEUE_TEST_NO_SWEEP=1` does, so a sub-run of the sweep does not sweep in turn.
+- `HOOKS_TEST_FLOOR=1`: read by `scripts/hooks-test.sh`. It holds a filtered run to `CASES_MIN`,
+  which otherwise applies to an unfiltered run only. The floor's own test uses it, as
+  `scripts/docs-lint-test.sh` uses `DOCS_LINT_TEST_FLOOR` to switch its floor back on for one run.
 
 ## File & Folder Structure
 
@@ -917,6 +1009,7 @@ one of them, regenerated by `sh scripts/sync-from-skill.sh` and held by `sh scri
     ├── hooks/
     │   ├── install.sh                   new
     │   └── pre-push-gate                new
+    ├── pr-queue-test.sh                 edited: one comment line
     └── pr-queue/
         ├── install.sh                   edited: its own copy of the wrapper, second-line identity, the block
         ├── install-test.sh              edited: cases for the new wrapper shape and the foreign hook
@@ -962,6 +1055,8 @@ Every phase edits the payload, runs `sh scripts/sync-from-skill.sh`, and leaves 
   `scripts/pr-queue/PROTOCOL.md` that this phase makes false (`overrides everything` and the
   `exec`-if-present description): the installer copies that file into the queue directory, so it
   changes with the installer and not later.
+- Correct the one comment in `scripts/pr-queue-test.sh` that says the wrapper's exec-if-present is
+  what lets a push through, and change nothing else in that file.
 - Move the Phase 1 cases onto the installed wrapper, add the FR-003 and FR-004 cases and their plants,
   and set `CASES_MIN`.
 - Update `scripts/pr-queue/install-test.sh` for the new wrapper shape, the hand-patched foreign hook
