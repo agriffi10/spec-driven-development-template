@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-001
 title: "Docs-lint push gate"
 description: "A git pre-push hook that refuses a push whose commit fails docs-lint, with an installer that composes with the PR queue's hook, for every person and agent session pushing from a scaffolded repository."
-spec_status: Draft
+spec_status: In Progress
 depends_on: []
 arc: mechanical-gates
 arc_order: 1
