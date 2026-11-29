@@ -24,8 +24,8 @@
 # in two lists below: exact files, and whole directories. An exemption is the one
 # thing here that can make a real orphan pass, so each entry is itself checked —
 # it must be written the way `git ls-files` prints a path, a listed file must
-# exist, a listed directory must hold a tracked file, and the payload must ship
-# nothing under a listed directory.
+# exist and be a file, a listed directory must hold a tracked file, and the
+# payload must ship nothing under a listed directory.
 #
 # FAIL (exit 1): a file is missing, differs, is orphaned, or differs in mode, or
 #                an exemption below no longer describes the tree.
@@ -64,7 +64,8 @@ SKILL_TEMPLATE="$ROOT/$PAYLOAD_PREFIX"
 # workflow that runs them — which by definition is not part of what it mirrors
 # (a scaffolded repo has no payload, so it needs none of them), and the last
 # tests this repo's scripts, both copies, from the root alone. Every entry is
-# checked to exist below, so this list cannot rot into a set of exemptions for
+# checked to exist below, and to be a file rather than a directory (a directory
+# goes in the second list), so this list cannot rot into a set of exemptions for
 # files nobody has — which is the way such a list fails.
 #
 # An entry is the path exactly as `git ls-files` prints it: from the repository
@@ -135,10 +136,15 @@ bad_entry() {  # <list> <entry> <what is wrong with it, and the repair>
 }
 malformed_entries() {  # <list> — its entries on stdin; status 1 if any is malformed
   found=0
+  # The repair for a trailing slash depends on the list. In the file list it almost always means
+  # the entry is a directory, and "drop the slash" would leave a directory named in a list of
+  # files, where it exempts nothing: the repair there is the other list.
+  no_slash="write it with no trailing slash"
+  case "$1" in ROOT_ONLY) no_slash="this list names files: write a file's path with no trailing slash, and move a directory to ROOT_ONLY_DIRS" ;; esac
   while IFS= read -r entry; do
     case "$entry" in " "*|"$tab"*|*" "|*"$tab") bad_entry "$1" "$entry" "has leading or trailing whitespace — an entry is compared exactly as written, so remove it" ;; esac
     case "$entry" in /*) bad_entry "$1" "$entry" "starts with '/' — write the path from the repository root, with no leading slash" ;; esac
-    case "$entry" in */) bad_entry "$1" "$entry" "ends with '/' — write it with no trailing slash" ;; esac
+    case "$entry" in */) bad_entry "$1" "$entry" "ends with '/' — $no_slash" ;; esac
     case "$entry" in *//*) bad_entry "$1" "$entry" "has an empty path component ('//') — write a single slash" ;; esac
     case "/$entry/" in */./*|*/../*) bad_entry "$1" "$entry" "has a '.' or '..' path component — write the path from the repository root without one (no leading './')" ;; esac
     case "$entry" in *\**|*\?*|*\[*) bad_entry "$1" "$entry" "contains a glob character ('*', '?' or '[') — an entry is matched literally, never expanded" ;; esac
@@ -208,10 +214,17 @@ drift=0
 checked=0
 
 # --- the root-only file list must describe reality -------------------------
+# An entry that names a directory is as dead as one that names nothing: the
+# orphan walk subtracts exact paths, so it exempts no file beneath it, and it
+# used to pass the existence test below in silence. It is what following "write
+# it with no trailing slash" literally would leave behind.
 printf '%s\n' "$ROOT_ONLY" | sort > "$tmp/root_only"
 while IFS= read -r rel; do
   [ -n "$rel" ] || continue
-  if [ ! -e "$ROOT/$rel" ]; then
+  if [ -d "$ROOT/$rel" ]; then
+    echo "STALE EXEMPTION  $rel — listed as a root-only file but is a directory, so it exempts nothing: list it in ROOT_ONLY_DIRS instead"
+    drift=$((drift + 1))
+  elif [ ! -e "$ROOT/$rel" ]; then
     echo "STALE EXEMPTION  $rel — listed as root-only but does not exist"
     drift=$((drift + 1))
   fi
@@ -334,9 +347,11 @@ if [ "$drift" -gt 0 ]; then
   echo "this script or keep it under a directory listed in ROOT_ONLY_DIRS."
   echo
   echo "For a STALE EXEMPTION, drop the entry from ROOT_ONLY or ROOT_ONLY_DIRS: it"
-  echo "names a file that is gone or a directory that tracks nothing. For a SHIPPED"
-  echo "EXEMPTION, choose one: a directory is root-only or part of the scaffold,"
-  echo "so remove it from the payload or remove its entry from ROOT_ONLY_DIRS."
+  echo "names a file that is gone or a directory that tracks nothing. The one"
+  echo "exception says so on its own line: a directory named in ROOT_ONLY is moved"
+  echo "to ROOT_ONLY_DIRS, not dropped. For a SHIPPED EXEMPTION, choose one: a"
+  echo "directory is root-only or part of the scaffold, so remove it from the"
+  echo "payload or remove its entry from ROOT_ONLY_DIRS."
   echo
   echo "NOTE: the root docs/, CLAUDE.md and .github/ are generated. Never"
   echo "hand-edit them — the sync discards the change and then reports green."

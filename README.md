@@ -530,7 +530,7 @@ it, so that a check which has stopped firing is noticed, and CI runs it before t
 | `scripts/pr-queue/install-test.sh` | **POSIX** fixture corpus for the installer — its refusals, its enforcement summary, and what it does to a hook that is already there — built in throwaway repos under `$TMPDIR`. Run it whenever you change `install.sh`. | Claude |
 | `scripts/pr-queue/PROTOCOL.md` | The protocol the agents read: the four commands, what the lock covers, the configuration seams, and the stale-entry rules. | Claude (multi-agent runs) |
 | `scripts/sync-from-skill.sh` | Maintenance for **this template repo only** — regenerates the root scaffold from the skill's canonical copy. Delete it in a derived project. | Maintainers of this template |
-| `scripts/check-mirror.sh` | Maintenance for **this template repo only** — fails if the root scaffold has drifted from the canonical copy, in either direction. Two lists in the script name what is root-only by design and so exempt: exact files, and whole directories (`template-specs/` is the one entry). Each entry is checked too — it must be written exactly as git lists the path (an entry such as `./README.md` or `template-specs/` is refused by name rather than silently matching nothing), a listed file must exist, a listed directory must hold a tracked file, and the payload must ship nothing under it. Delete it in a derived project, where customizing `CLAUDE.md` makes it fail by design. | CI + maintainers |
+| `scripts/check-mirror.sh` | Maintenance for **this template repo only** — fails if the root scaffold has drifted from the canonical copy, in either direction. Two lists in the script name what is root-only by design and so exempt: exact files, and whole directories (`template-specs/` is the one entry). Each entry is checked too — it must be written exactly as git lists the path (an entry such as `./README.md` or `template-specs/` is refused by name rather than silently matching nothing), a listed file must exist and be a file rather than a directory, a listed directory must hold a tracked file, and the payload must ship nothing under it. Delete it in a derived project, where customizing `CLAUDE.md` makes it fail by design. | CI + maintainers |
 | `scripts/check-mirror-test.sh` | Maintenance for **this template repo only** — the **POSIX** fixture corpus for the mirror check. A check that is only ever run on a healthy repository can stop working without anyone noticing, so this builds a small throwaway git repository for each problem the check can report and each reason it can give for refusing to run, and asserts the exact message each one produces. It also covers cases the check must leave alone, such as an untracked file or the skill's own `SKILL.md`. It then runs a **mutation sweep**: it works through a list of the script's checks, breaks each one in a copy of the script, and requires every case named for that check to fail. The sweep knows only the checks on its list, so it shows that those are tested and says nothing about a check added without a line there. Run it whenever you change `check-mirror.sh`. Delete it in a derived project. | CI + maintainers |
 | `scripts/signal-test.sh` | Maintenance for **this template repo only** — every script under `scripts/` with a `trap` must end its signal handling with one column-0 `trap 'exit N' HUP INT PIPE TERM`, trap no signal after it or off column 0, and exit with that N on each of the four. A script with no trap is not checked. A handler that only cleans up lets the shell resume after it; an untrapped signal kills dash without its EXIT trap. `--self-test` runs it against fixtures, one per way of breaking the rule. Delete it in a derived project. | CI + maintainers |
 | `.github/workflows/spec-lint.yml` | Runs the spec-lint corpus and then spec-lint, on pull requests and pushes to `main` that touch `docs/specs/`, the spec template, the lint script, the frontmatter reader, its corpus, or the workflow itself. | CI |
@@ -717,7 +717,9 @@ root-only, add it to `ROOT_ONLY` in the script or keep it under a directory list
 `ROOT_ONLY_DIRS`. Three rarer types: `DELETED` means a payload file is still
 tracked by git but gone from your working copy, so stage the deletion; `STALE EXEMPTION` means the
 script's `ROOT_ONLY` list names a file that no longer exists, or its `ROOT_ONLY_DIRS` list names a
-directory that holds no tracked file, so drop that entry; `SHIPPED EXEMPTION` means the payload
+directory that holds no tracked file, so drop that entry (the one exception is a `ROOT_ONLY` entry
+that names a directory: the line says so, and the entry moves to `ROOT_ONLY_DIRS` instead, because
+the file list exempts exact paths and a directory named there exempts nothing); `SHIPPED EXEMPTION` means the payload
 carries a file under a directory that `ROOT_ONLY_DIRS` exempts at the root, and a directory cannot be
 both, so remove the file from the payload or the entry from the list.
 
@@ -730,7 +732,9 @@ prints the path, which means starting at the repository root with no leading `./
 trailing `/`, no whitespace around it and no wildcard such as `*`. An entry written any other way
 would not match the file it was meant to name, so the check stops and names each such entry along
 with what is wrong with it. The repair is to rewrite the entry in `scripts/check-mirror.sh`, not to
-delete it: the file or directory it means is usually there. A space inside a name is fine.
+delete it: the file or directory it means is usually there. A space inside a name is fine. One case
+needs more than a rewrite: an entry in `ROOT_ONLY` that ends in `/` usually names a directory, and
+`ROOT_ONLY` lists files, so move it to `ROOT_ONLY_DIRS` and drop the slash there.
 
 If you changed `scripts/check-mirror.sh` itself and the workflow fails one step earlier, in *Run the
 mirror-check corpus*, the test of the check is what failed. Run `sh scripts/check-mirror-test.sh`
