@@ -395,7 +395,9 @@ one commit `9e5017a` introduced, with a single-quoted `Q=` line. The installer's
 third generation, with a bare `Q=` value, that exists only in consumer checkouts and could not be
 examined here. A wrapper of any generation that does not carry the marker on its second line is
 treated as foreign and left alone, which is the safe direction: nothing is overwritten, and the
-installer says what to do by hand.
+installer says what to do by hand. A symbolic link at the path whose target does not exist is
+foreign by the same rule, to both installers: it is not this template's wrapper, and nothing records
+a reason to replace one.
 
 For a foreign hook, the installer prints the block under *API / Interface Contract*, *The block for a
 hook of your own*, with advice that says where it goes (FR-004).
@@ -467,11 +469,16 @@ for a person to paste into it. The line the queue installer advises today cannot
 in `exec`, so nothing placed after it runs, and anything placed before it that reads standard input
 leaves the queue's hook with no refs, at which point it enforces neither its lock nor its base check
 and says nothing. The block therefore reads standard input once, gives the gate and the queue's hook
-the whole ref list each, and fails the push when either refuses. It carries no marker, so the
-identity rule never takes a hook carrying it for a wrapper. The advice printed with it says that it
-goes before anything in that hook that reads standard input, that it consumes standard input and
-leaves the pushed refs in `$sdd_refs`, that it replaces any line ending in `# PR_QUEUE_WRAPPER` that
-an earlier installer advised, and when a block already in the hook is current.
+the whole ref list each, and fails the push when either refuses. Then it gives the same refs back on
+standard input, so the hook's own lines after it read them as git gave them: the commonest foreign
+`pre-push`, the one `git lfs install` writes, is the single line `git lfs pre-push "$@"`, which reads
+the refs from standard input, and a block that kept them would leave it uploading nothing, in
+silence. When git gave no refs, the block gives back none. It carries no marker, so the identity rule
+never takes a hook carrying it for a wrapper. The advice printed with it says that it goes before
+anything in that hook that reads standard input, that it reads standard input once and gives the
+same refs back on standard input (they are also in `$sdd_refs`), that it replaces any line ending in
+`# PR_QUEUE_WRAPPER` that an earlier installer advised, and when a block already in the hook is
+current.
 
 **A block that names the wrong queue is said out loud.** The block's `sdd_q=` line is the only thing
 that makes it run a queue's hook, so a block pasted with an empty queue, in a clone where a queue is
@@ -489,7 +496,11 @@ lines beginning `sdd_q=` and says one of two things, each with fixed text:
 
 The block an installer prints carries the queue that installer stands for: the queue installer's own
 directory; for the gate installer, the queue the hook's block already names, or an empty queue when
-the hook carries no block or does not name exactly one. The exit status is 3 in every one of these cases, because the hook is still
+the hook carries no block or does not name exactly one. For a block that is current, there is
+nothing for a person to do, so the installer prints neither the headline that the hook was not
+installed nor the paste advice: it says the hook is not this template's, was left alone, and already
+runs the gate (and, for the queue installer, its queue) through the pasted block, and it prints the
+block for comparison. The exit status is 3 in every one of these cases, because the hook is still
 not this template's and was left alone. This makes a stale block loud; it does not make it
 impossible. Between a block being pasted with an empty or a different queue and a person replacing it,
 this queue's lock and base check are not enforced through that hook, and the only thing that says so
@@ -523,14 +534,16 @@ once the queue directory is gone. That comment is corrected, and nothing else in
 - [ ] The defect in D7 is closed: a foreign `pre-push` to which the previously advised line ending in
       `# PR_QUEUE_WRAPPER` was added by hand is left byte-identical by `scripts/pr-queue/install.sh`,
       which exits 3 with `LEFT ALONE` in its output.
-- [ ] On a foreign hook, each installer's output carries the block for a hook of your own, verbatim
-      but for the queue value, and the phrases `before anything in that hook that reads standard input`
-      and `consumes standard input`.
+- [ ] On a foreign hook that carries no current block, each installer's output carries the block for
+      a hook of your own, verbatim but for the queue value, and the phrases
+      `before anything in that hook that reads standard input` and
+      `gives the same refs back on standard input`.
 - [ ] A foreign hook into which that block has been pasted, taken from the queue installer's own
       output and placed before the hook's own lines, refuses a push of a failing commit by the lock
       holder with the docs-lint refusal, and refuses a push of a passing commit by a session that does
       not hold the lock with the queue's lock refusal; a push of a passing commit by the lock holder
-      is allowed, and the hook's own lines after the block then run.
+      is allowed, and the hook's own lines after the block then run and receive on standard input the
+      same refs git gave the hook, byte for byte, and none on a push that has nothing to send.
 - [ ] A foreign hook carrying the block is still foreign: each installer leaves it byte-identical and
       exits 3.
 - [ ] A stale block is said out loud: over a foreign hook carrying the block with `sdd_q=''`, the
@@ -936,7 +949,10 @@ when a foreign `pre-push` occupies the path. A hook carries the block when one o
 the block's first line. It was run as written in a throwaway repository, in a
 foreign hook, against the queue's real hook, with a queue path containing a space: it refused a
 failing commit, refused a session without the lock, printed both refusals when both applied, and let
-the hook's own lines run after an allowed push.
+the hook's own lines run after an allowed push. Its last three lines before the closing comment give
+the refs back on standard input: a hook whose own lines read them (git-lfs's, whose stub read one ref
+line before the block and none after it until those lines were added) receives them as git gave
+them, and receives none when git gave none, since standard input is then already at its end.
 
 ```sh
 # --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---
@@ -951,15 +967,18 @@ if [ -n "$sdd_q" ] && [ -x "$sdd_q/pre-push" ]; then
   printf '%s\n' "$sdd_refs" | "$sdd_q/pre-push" "$@" || sdd_rc=1
 fi
 [ "$sdd_rc" -eq 0 ] || exit 1
-# --- end of the pasted block; the pushed refs are in $sdd_refs ---
+[ -z "$sdd_refs" ] || exec 0<<SDD_REFS
+$sdd_refs
+SDD_REFS
+# --- end of the pasted block; the pushed refs are on standard input again, and in $sdd_refs ---
 ```
 
 The advice printed with it, each sentence identified by the quoted text:
 
 ```text
   Paste the block below into that hook, before anything in that hook that reads standard input.
-  It consumes standard input: the pushed refs are in $sdd_refs afterwards, for anything in the
-  hook that needs them.
+  It reads standard input once and gives the same refs back on standard input, so the hook's own
+  lines after it read them as git gave them; they are also in $sdd_refs.
   It replaces any line ending in "# PR_QUEUE_WRAPPER" that an earlier installer advised.
   A hook that already carries this block is current only if its sdd_q= line is the one printed
   below; otherwise replace the whole block.
@@ -978,7 +997,9 @@ and two `sdd_q=` lines, and gave the answers FR-004 states for each installer.
 ```
 
 The two indented lines follow the second text. The gate installer has no queue of its own and prints
-only the first of them.
+only the first of them. Beside the first text, the installer prints no headline and no advice (FR-004):
+it says that the hook is not this template's wrapper and was left alone, and that it already runs the
+gate, and the queue's hook when its block names one, through the pasted block.
 
 **The installer's refusals**, each identified by the quoted text: a foreign hook, `LEFT ALONE` and
 `it is not ours`, followed by what it says about a block already there, the advice and the block; a relative hooks path,

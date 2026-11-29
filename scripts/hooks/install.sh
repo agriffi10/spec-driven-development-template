@@ -119,6 +119,8 @@ WRAPPER
 # print_block <queue directory, or empty> — the block for a hook of the user's own, at column 0,
 # byte for byte the text scripts/pr-queue/install.sh prints. It reads standard input once, gives
 # the gate and the queue's hook the whole ref list each, and fails the push when either refuses.
+# Then it gives the same refs back on standard input, so the hook's own lines after it (git-lfs's
+# `git lfs pre-push`, say) read them as git gave them instead of reading nothing and doing nothing.
 # It carries no marker, so the identity rule never takes a hook carrying it for a wrapper.
 BLOCK_FIRST="# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---"
 print_block() {
@@ -137,7 +139,10 @@ if [ -n "$sdd_q" ] && [ -x "$sdd_q/pre-push" ]; then
   printf '%s\n' "$sdd_refs" | "$sdd_q/pre-push" "$@" || sdd_rc=1
 fi
 [ "$sdd_rc" -eq 0 ] || exit 1
-# --- end of the pasted block; the pushed refs are in $sdd_refs ---
+[ -z "$sdd_refs" ] || exec 0<<SDD_REFS
+$sdd_refs
+SDD_REFS
+# --- end of the pasted block; the pushed refs are on standard input again, and in $sdd_refs ---
 BLOCK
 }
 
@@ -189,21 +194,33 @@ if [ "$hook_state" = foreign ]; then
   fi
   {
     echo
+    if [ "$block_verdict" = current ]; then
+      # Nothing to do: saying the hook was not installed, and how to paste a block already there,
+      # would contradict the verdict. Exit 3 still says the hook is not this template's.
+      echo "The hook at $HOOK is not this template's wrapper and was left alone."
+      echo "  The block in that hook is current."
+      if [ -n "$block_q" ]; then
+        echo "  It already runs the docs-lint gate, and the PR queue's hook at $block_q, through the pasted block."
+      else
+        echo "  It already runs the docs-lint gate through the pasted block."
+      fi
+      echo "  The block this installer prints, for comparison:"
+    else
     echo "THE HOOK WAS NOT INSTALLED — $HOOK already exists and is not this template's wrapper."
     case "$block_verdict" in
-      current) echo "  The block in that hook is current." ;;
       stale)   echo "  The block in that hook must be replaced whole with the block printed below."
                echo "      It names: $block_names" ;;
       none)    echo "  The docs-lint gate does not run for pushes from this clone until the block below is in that hook." ;;
     esac
     cat <<'ADVICE'
   Paste the block below into that hook, before anything in that hook that reads standard input.
-  It consumes standard input: the pushed refs are in $sdd_refs afterwards, for anything in the
-  hook that needs them.
+  It reads standard input once and gives the same refs back on standard input, so the hook's own
+  lines after it read them as git gave them; they are also in $sdd_refs.
   It replaces any line ending in "# PR_QUEUE_WRAPPER" that an earlier installer advised.
   A hook that already carries this block is current only if its sdd_q= line is the one printed
   below; otherwise replace the whole block.
 ADVICE
+    fi
     echo
     print_block "$block_q"
     echo

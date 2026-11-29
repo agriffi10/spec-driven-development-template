@@ -106,6 +106,9 @@ if sed -n '2p' "$d/.git/hooks/pre-push" | grep -q '^# PR_QUEUE_WRAPPER' &&
 else
   check default-wrapper-shape 1 "lines 2 to 4 of the wrapper are not the marker, Q= and GATE= lines"
 fi
+# The summary says the same wrapper runs the docs-lint gate, as the gate installer's does.
+case "$out" in *"  gate:      scripts/hooks/pre-push-gate, run first, from the worktree a push is made from"*) check default-gate-line 0 "" ;;
+  *) check default-gate-line 1 "the summary does not say the wrapper runs the gate" ;; esac
 
 # 2 — a pattern that matches nothing, with branches present to match.
 d=$(scratch nomatch spec/056-x docs/thing)
@@ -140,12 +143,19 @@ check blocked-hook-intact "$(! grep -q PR_QUEUE_WRAPPER "$d/.git/hooks/pre-push"
 BLOCK_TOP="# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---"
 extract_block() { sed -n "/^# --- docs-lint gate and PR queue: pasted by hand/,/^# --- end of the pasted block/p"; }
 block="$(printf '%s\n' "$out" | extract_block)"
-if [ "$(printf '%s\n' "$block" | sed -n 1p)" = "$BLOCK_TOP" ] && [ "$(printf '%s\n' "$block" | wc -l | tr -d ' ')" = 13 ] &&
+if [ "$(printf '%s\n' "$block" | sed -n 1p)" = "$BLOCK_TOP" ] && [ "$(printf '%s\n' "$block" | wc -l | tr -d ' ')" = 16 ] &&
    printf '%s\n' "$block" | grep -q "^sdd_q='.*q-blocked'$"; then
   check blocked-block-printed 0 ""
 else
-  check blocked-block-printed 1 "the output does not carry the 13-line block with this queue on its sdd_q= line"
+  check blocked-block-printed 1 "the output does not carry the 16-line block with this queue on its sdd_q= line"
 fi
+
+# 6a — a symbolic link at the path whose target does not exist is not this template's wrapper
+#      either: left alone, exit 3, the link untouched.
+d=$(scratch dangling spec/056-x)
+ln -s "$d/nowhere" "$d/.git/hooks/pre-push"
+run dangling-left-alone "$d" "$WORK/q-dangling" 3 @none -- "LEFT ALONE" "THE HOOK WAS NOT INSTALLED"
+check dangling-link-intact "$([ -L "$d/.git/hooks/pre-push" ] && [ ! -e "$d/.git/hooks/pre-push" ] && [ "$(readlink "$d/.git/hooks/pre-push")" = "$d/nowhere" ]; echo $?)" "the dangling symlink was replaced"
 
 # 6b — a foreign hook to which the line this installer used to advise was added by hand. That line
 #      ends in the marker, and the previous rule (the marker anywhere) took the hook for a wrapper

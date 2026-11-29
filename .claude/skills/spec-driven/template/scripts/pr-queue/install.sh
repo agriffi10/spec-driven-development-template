@@ -249,7 +249,9 @@ existing_q=""
 hook_status=installed
 [ "$hooks_relative" -eq 0 ] || hook_status=relhooks
 if [ "$hook_status" = installed ]; then mkdir -p "$HOOKS"; fi
-if [ "$hook_status" = installed ] && [ -e "$HOOK" ]; then
+# A dangling symlink at the path counts as a file that is there: it is not this template's wrapper,
+# so it is left alone like any other foreign hook, as scripts/hooks/install.sh leaves it.
+if [ "$hook_status" = installed ] && { [ -e "$HOOK" ] || [ -L "$HOOK" ]; }; then
   if sed -n '2p' "$HOOK" 2>/dev/null | grep -q '^# PR_QUEUE_WRAPPER'; then
     existing_q="$(sed -n 's/^Q=//p' "$HOOK" 2>/dev/null | head -1)"
     # The value is single-quoted by the wrapper below and was bare in an earlier generation, so
@@ -303,8 +305,9 @@ WRAPPER
 # cannot be extended: it ended in `exec`, so nothing after it ran, and anything before it that read
 # standard input left the queue's hook with no refs, enforcing nothing and saying nothing. The
 # block reads standard input once, gives the gate and the queue's hook the whole ref list each,
-# and fails the push when either refuses. It carries no marker, so the rule above never takes a
-# hook carrying it for a wrapper.
+# and fails the push when either refuses. Then it gives the same refs back on standard input, so
+# the hook's own lines after it (git-lfs's `git lfs pre-push`, say) read them as git gave them. It
+# carries no marker, so the rule above never takes a hook carrying it for a wrapper.
 BLOCK_FIRST="# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---"
 print_block() {
   cat <<'BLOCK'
@@ -322,7 +325,10 @@ if [ -n "$sdd_q" ] && [ -x "$sdd_q/pre-push" ]; then
   printf '%s\n' "$sdd_refs" | "$sdd_q/pre-push" "$@" || sdd_rc=1
 fi
 [ "$sdd_rc" -eq 0 ] || exit 1
-# --- end of the pasted block; the pushed refs are in $sdd_refs ---
+[ -z "$sdd_refs" ] || exec 0<<SDD_REFS
+$sdd_refs
+SDD_REFS
+# --- end of the pasted block; the pushed refs are on standard input again, and in $sdd_refs ---
 BLOCK
 }
 
@@ -403,7 +409,8 @@ else
 fi
 [ "$pattern_source" = kept ] && echo "             Pass a regex to change it, e.g.  install.sh '.'  for every branch."
 case "$hook_status" in
-  installed)  echo "  hook:      $HOOK -> $Q/pre-push" ;;
+  installed)  echo "  hook:      $HOOK -> $Q/pre-push"
+              echo "  gate:      scripts/hooks/pre-push-gate, run first, from the worktree a push is made from" ;;
   blocked)    if [ "$unenforced" = 1 ]; then
                 echo "  hook:      $HOOK — LEFT ALONE, it is not ours; nothing is enforced until the
              block below is added to it by hand"
@@ -462,12 +469,17 @@ fi
 if [ "$hook_status" = blocked ]; then
   echo
   {
+    if [ "$block_verdict" = current ]; then
+      # Nothing to do: the headline and the paste advice would contradict the verdict. Exit 3
+      # still says the hook is not this template's.
+      echo "The hook at $HOOK is not this template's wrapper and was left alone."
+      echo "  The block in that hook is current."
+      echo "  It already runs the docs-lint gate, and this queue's hook, through the pasted block."
+      echo "  The block this installer prints, for comparison:"
+    else
     echo "⚠️  THE HOOK WAS NOT INSTALLED — $HOOK already exists and is not ours."
-    if [ "$unenforced" = 1 ]; then
-      echo "   The queue works, but nothing enforces it until the block below is in that hook."
-    fi
+    echo "   The queue works, but nothing enforces it until the block below is in that hook."
     case "$block_verdict" in
-      current) echo "  The block in that hook is current." ;;
       stale)
         echo "  The block in that hook must be replaced whole with the block printed below."
         if [ "$block_n" -gt 1 ]; then names="more than one queue"
@@ -480,12 +492,13 @@ if [ "$hook_status" = blocked ]; then
     esac
     cat <<'ADVICE'
   Paste the block below into that hook, before anything in that hook that reads standard input.
-  It consumes standard input: the pushed refs are in $sdd_refs afterwards, for anything in the
-  hook that needs them.
+  It reads standard input once and gives the same refs back on standard input, so the hook's own
+  lines after it read them as git gave them; they are also in $sdd_refs.
   It replaces any line ending in "# PR_QUEUE_WRAPPER" that an earlier installer advised.
   A hook that already carries this block is current only if its sdd_q= line is the one printed
   below; otherwise replace the whole block.
 ADVICE
+    fi
     echo
     print_block "$Q"
     echo

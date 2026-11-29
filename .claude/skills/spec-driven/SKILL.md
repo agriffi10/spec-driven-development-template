@@ -157,14 +157,18 @@ template cloned at `<template>`:
   [ -n "$c" ] || { echo "the pre-push gate is not on the template's origin/main: stop"; exit 1; }
   git -C <template> diff --binary --no-renames "$c^" "$c" |
     git apply --index --reject --whitespace=nowarn --exclude=CLAUDE.md --exclude=README.md \
-      --exclude=.claude/settings.json --exclude=scripts/sync-from-skill.sh --exclude='template-specs/*' ||
-    { echo "apply of $c failed: merge its .rej files, then apply what is left"; exit 1; }
+      --exclude=.claude/settings.json --exclude=scripts/sync-from-skill.sh --exclude='template-specs/*' \
+      --exclude='.claude/skills/*' ||
+    { echo "apply of $c failed: merge its .rej files, settle each 'does not exist in index', then apply what is left"; exit 1; }
 )
 ```
 
 That takes `scripts/hooks/`, `scripts/hooks-test.sh`, the queue installer's new wrapper and block,
-its corpus's new cases, and the prose in `docs/process/` and the PR template. Add
-`--exclude='.claude/skills/*'` if this repo does not vendor the skill. Then, by hand: merge the two
+its corpus's new cases, and the prose in `docs/process/` and the PR template. The command is
+written for a repo scaffolded by section 0 above, which does not vendor the skill: without the
+`.claude/skills/*` exclude, every change to the skill's payload fails with `does not exist in index`
+and the rest lands half-applied. A repo that does vendor the skill at `.claude/skills/spec-driven/`
+drops that one exclude, and the same diff updates the vendored copy. Then, by hand: merge the two
 permission entries, `"Bash(sh scripts/hooks-test.sh *)"` and `"Bash(sh scripts/hooks-test.sh)"`,
 into `.claude/settings.json`; make the three new scripts executable with
 `chmod +x scripts/hooks/pre-push-gate scripts/hooks/install.sh scripts/hooks-test.sh`; and add this

@@ -33,6 +33,23 @@
 # sub-run; a sub-run that ends without reporting on that case fails the run, because that is how a
 # sweep goes vacuous. The guard probes after the sweep prove each of those refusals fires.
 #
+# The fixed text (each refusal, each installer's output for each verdict, the wrapper and the block)
+# is asserted byte for byte against fixtures below built from the spec's text, not by phrase, so a
+# dropped line or a lost piece of advice turns a case red without a plant of its own.
+#
+# WHAT THE SWEEP DOES NOT PLANT, and why: edits that change nothing a person or a later script can
+# see. The gate abbreviating an object name by `printf %.7s` instead of `git rev-parse --short` (the
+# same in any repository this size); the override line going to standard output (git sends a hook's
+# standard output to standard error); the linter run with standard input open or with GIT_DIR left
+# set, and the export tree not removed per commit or reused across commits (the shipped linter calls
+# no git and reads no standard input, and the gate's own scratch is removed on exit); the blank-ref
+# skip removed (the case after it skips such a line too); the installers' double-quote stripping of
+# a Q= value (no generation of wrapper ever wrote double quotes); the gate installer finding the
+# main worktree with `rev-parse --show-toplevel` (it changes only the remedy's path for a relative
+# hooks path run from a linked worktree); and, in the wrapper, `top` taken from PWD, the gate run
+# without "$@", or the queue's hook tested with -f instead of -x (a hook runs at the worktree's
+# root, the gate ignores its arguments, and the queue installer always makes its hook executable).
+#
 # Usage: sh scripts/hooks-test.sh [case-name-substring]
 #   HOOKS_TEST_SRC=<dir>     take hooks/ and pr-queue/ from <dir>, not scripts/ (the sweep uses it)
 #   HOOKS_TEST_NO_SWEEP=1    run the cases only
@@ -194,13 +211,118 @@ expected_block() {
     '  printf '"'%s\\n'"' "$sdd_refs" | "$sdd_q/pre-push" "$@" || sdd_rc=1' \
     'fi' \
     '[ "$sdd_rc" -eq 0 ] || exit 1' \
-    '# --- end of the pasted block; the pushed refs are in $sdd_refs ---'
+    '[ -z "$sdd_refs" ] || exec 0<<SDD_REFS' \
+    '$sdd_refs' \
+    'SDD_REFS' \
+    "$BLOCK_END"
 }
+BLOCK_END='# --- end of the pasted block; the pushed refs are on standard input again, and in $sdd_refs ---'
 # extract_block — from an installer's output on standard input, the lines from the block's first
 # line to its last.
 extract_block() {
-  sed -n "/^# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---\$/,/^# --- end of the pasted block; the pushed refs are in \\\$sdd_refs ---\$/p"
+  sed -n "/^# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---\$/,/^# --- end of the pasted block;/p"
 }
+
+# The rest of the golden text: each fixed output, built from the spec's text with the variable parts
+# substituted, and compared byte for byte, so a dropped line, a truncated message or a lost piece of
+# advice turns a case red rather than passing a phrase check.
+
+# expected_wrapper <queue> — the spec's Data Model, with the queue on its Q= line.
+expected_wrapper() {
+  printf '%s\n' '#!/bin/sh' '# PR_QUEUE_WRAPPER — written by scripts/hooks/install.sh or scripts/pr-queue/install.sh.'
+  printf "Q='%s'\n" "$1"
+  printf '%s\n' "GATE='scripts/hooks/pre-push-gate'" 'refs="$(cat)"' 'rc=0' \
+    'top="$(git rev-parse --show-toplevel 2>/dev/null || true)"' \
+    'if [ -n "$top" ] && [ -f "$top/$GATE" ]; then' \
+    '  printf '"'%s\\n'"' "$refs" | sh "$top/$GATE" "$@" || rc=1' 'fi' \
+    'if [ -n "$Q" ] && [ -x "$Q/pre-push" ]; then' \
+    '  printf '"'%s\\n'"' "$refs" | "$Q/pre-push" "$@" || rc=1' 'fi' 'exit "$rc"'
+}
+# wrapper_is <queue> — the hooks directory's pre-push is the reference wrapper for that queue.
+wrapper_is() {
+  expected_wrapper "$1" > "$D/expected-wrapper"
+  cmp -s "$D/expected-wrapper" "$(HOOKF)" || note_fail "the wrapper is not the spec's Data Model for Q='$1'"
+}
+
+# expected_refusal <headline> <Refused|Unchecked> <names> <short> <body> <committed|evidence> — one
+# refusal block as the Interface Contract gives it.
+expected_refusal() {
+  printf '\n  PUSH REFUSED — %s\n\n' "$1"
+  printf '  %s ref(s): %s at %s\n\n' "$2" "$3" "$4"
+  printf '%s\n' "$5" | sed 's/^/    /'
+  printf '\n'
+  if [ "$6" = committed ]; then
+    printf '%s\n' '  docs-lint ran on the tracked files of that commit, not on your working tree, so a fix that' \
+      '  is not committed does not count: commit it, then push again.'
+  else
+    printf '%s\n' '  A check that could not run is not evidence that it passed.'
+  fi
+  printf '%s\n' '  Emergency override: DOCS_LINT_BYPASS=1 git push ...' ''
+}
+# refusal_body — the indented body of the one refusal in $D/gate.err, unindented: what git, the
+# export or the linter printed, whose exact words are the platform's.
+refusal_body() { awk 'p == 2 && /^$/ { exit } p == 2 { sub(/^    /, ""); print } p == 1 && /^$/ { p = 2 } /^  (Refused|Unchecked) ref\(s\): / { p = 1 }' "$D/gate.err"; }
+# gate_err_is <file> — the gate's standard error, byte for byte.
+gate_err_is() { cmp -s "$1" "$D/gate.err" || note_fail "the refusal is not the spec's text, byte for byte"; }
+
+ADVICE_TEXT='  Paste the block below into that hook, before anything in that hook that reads standard input.
+  It reads standard input once and gives the same refs back on standard input, so the hook'"'"'s own
+  lines after it read them as git gave them; they are also in $sdd_refs.
+  It replaces any line ending in "# PR_QUEUE_WRAPPER" that an earlier installer advised.
+  A hook that already carries this block is current only if its sdd_q= line is the one printed
+  below; otherwise replace the whole block.'
+
+# expected_gi_installed <hook> <queue> — the gate installer's whole output on success.
+expected_gi_installed() {
+  printf '%s\n' 'Pre-push gate installed.' "  hook:   $1" \
+    '  gate:   scripts/hooks/pre-push-gate, run from the worktree a push is made from' "  queue:  ${2:-none}"
+}
+# expected_gi_foreign <hook> <none|stale|current> <block queue> [names] — the gate installer's whole
+# output for a hook that is not this template's.
+expected_gi_foreign() {
+  if [ "$2" = current ]; then
+    printf '%s\n' "  hook:   $1 — LEFT ALONE, it is not ours; its block is current" '' \
+      "The hook at $1 is not this template's wrapper and was left alone." \
+      '  The block in that hook is current.'
+    if [ -n "$3" ]; then printf '%s\n' "  It already runs the docs-lint gate, and the PR queue's hook at $3, through the pasted block."
+    else printf '%s\n' '  It already runs the docs-lint gate through the pasted block.'; fi
+    printf '%s\n' '  The block this installer prints, for comparison:'
+  else
+    printf '%s\n' "  hook:   $1 — LEFT ALONE, it is not ours" '' \
+      "THE HOOK WAS NOT INSTALLED — $1 already exists and is not this template's wrapper."
+    if [ "$2" = stale ]; then
+      printf '%s\n' '  The block in that hook must be replaced whole with the block printed below.' "      It names: $4"
+    else
+      printf '%s\n' '  The docs-lint gate does not run for pushes from this clone until the block below is in that hook.'
+    fi
+    printf '%s\n' "$ADVICE_TEXT"
+  fi
+  printf '\n'; expected_block "$3"
+}
+# expected_qi_foreign <hook> <none|stale|current> <queue> [names] — the queue installer's text for a
+# hook that is not this template's, from its first line to the end of its output.
+expected_qi_foreign() {
+  if [ "$2" = current ]; then
+    printf '%s\n' "The hook at $1 is not this template's wrapper and was left alone." \
+      '  The block in that hook is current.' \
+      "  It already runs the docs-lint gate, and this queue's hook, through the pasted block." \
+      '  The block this installer prints, for comparison:'
+  else
+    printf '%s\n' "⚠️  THE HOOK WAS NOT INSTALLED — $1 already exists and is not ours." \
+      '   The queue works, but nothing enforces it until the block below is in that hook.'
+    if [ "$2" = stale ]; then
+      printf '%s\n' '  The block in that hook must be replaced whole with the block printed below.' \
+        "      It names: $4" "      This installer's queue: $3"
+    fi
+    printf '%s\n' "$ADVICE_TEXT"
+  fi
+  printf '\n'; expected_block "$3"
+}
+# qi_foreign_part — that text, taken from the queue installer's output in $out.
+qi_foreign_part() { printf '%s\n' "$out" | awk '/THE HOOK WAS NOT INSTALLED — |^The hook at / { f = 1 } f'; }
+# out_is <expected text> <what> — $out is that text exactly; qi_is the same for the queue's part.
+out_is() { [ "$out" = "$1" ] || note_fail "$2 is not the spec's text, byte for byte"; }
+qi_is()  { [ "$(qi_foreign_part)" = "$1" ] || note_fail "$2 is not the spec's text, byte for byte"; }
 
 # stub <mode> [arg] — scripts/docs-lint.sh in the case's repo, standing in for the real linter.
 #   std            fails, printing "FAIL  <path> is present", for every file named bad-*
@@ -210,6 +332,9 @@ extract_block() {
 #   wait           sleeps two seconds and exits 0
 #   cksum <path>   prints "stub: cksum <cksum of path>" and exits 1
 #   size <path>    prints "stub: <path> is <n> bytes" and exits 1
+#   status <n>     prints a line and exits <n>
+#   signal         prints a line and kills itself with TERM
+#   mode           prints the mode of the gate's scratch directory and exits 1
 stub() {
   f="$D/repo/scripts/docs-lint.sh"
   case "$1" in
@@ -228,6 +353,9 @@ stub() {
     wait)   printf '#!/bin/sh\nsleep 2\nexit 0\n' > "$f" ;;
     cksum)  printf '#!/bin/sh\necho "stub: cksum $(cksum < %s)"\nexit 1\n' "$2" > "$f" ;;
     size)   printf '#!/bin/sh\necho "stub: %s is $(wc -c < %s | tr -d " ") bytes"\nexit 1\n' "$2" "$2" > "$f" ;;
+    status) printf '#!/bin/sh\necho "stub: exiting %s"\nexit %s\n' "$2" "$2" > "$f" ;;
+    signal) printf '#!/bin/sh\necho "stub: killing itself"\nkill -TERM $$\nsleep 5\n' > "$f" ;;
+    mode)   printf '#!/bin/sh\necho "stub: scratch mode $(ls -ld "$TMPDIR/.." | cut -c1-10)"\nexit 1\n' > "$f" ;;
   esac
 }
 
@@ -471,6 +599,15 @@ if run gate-two-commits-one-failing; then
   g checkout -q -b bad-b; commit_bad
   try_push "$D/repo" origin good-b bad-b
   refused; has "$REFUSED"; ref_line_has bad-b; ref_line_lacks good-b
+  # Run directly as well, in both orders, because git chooses the order of a push's ref lines: a
+  # passing commit read after a failing one must not clear the refusal.
+  { ref_line "$(g rev-parse bad-b)" bad-b; ref_line "$(g rev-parse good-b)" good-b; } > "$D/refs.bad-first"
+  { ref_line "$(g rev-parse good-b)" good-b; ref_line "$(g rev-parse bad-b)" bad-b; } > "$D/refs.good-first"
+  for order in bad-first good-first; do
+    run_gate "$D/refs.$order"
+    [ "$rc" = 1 ] || note_fail "$order: exit $rc, wanted 1"
+    has "$REFUSED"; ref_line_has bad-b; ref_line_lacks good-b
+  done
   finish
 fi
 
@@ -731,16 +868,102 @@ if run gate-refusals-stderr; then
   finish
 fi
 
+# The refusal text, byte for byte against the Interface Contract, for each of the three kinds: every
+# line the linter printed (two here), the closing lines, the override, and for an export or an
+# object that failed, the error that says why. Run directly, so standard error is the gate's alone.
+if run gate-refusal-text; then
+  begin gate-refusal-text; new_repo
+  echo bad > "$D/repo/bad-a.md"; echo bad > "$D/repo/bad-b.md"; g add -A; g commit -qm "two failures"
+  ref_line "$(g rev-parse HEAD)" > "$D/refs.failed"; short="$(g rev-parse --short HEAD)"
+  run_gate "$D/refs.failed"; exit_is 1
+  expected_refusal "docs-lint failed on the commit being pushed." Refused main "$short" \
+    "$(printf '%s\n' 'FAIL  bad-a.md is present' 'FAIL  bad-b.md is present')" committed > "$D/want.failed"
+  gate_err_is "$D/want.failed"
+  stub exit2; g add -A; g commit -qm exit2
+  ref_line "$(g rev-parse HEAD)" > "$D/refs.exit2"; short="$(g rev-parse --short HEAD)"
+  run_gate "$D/refs.exit2"; exit_is 1
+  expected_refusal "docs-lint could not run on the commit being pushed (it exited 2)." Unchecked main "$short" \
+    "stub: could not run here" evidence > "$D/want.exit2"
+  gate_err_is "$D/want.exit2"
+  : > "$D/a-file"; PT="$D/a-file"; run_gate "$D/refs.exit2"; PT="$CT"; exit_is 1
+  body="$(refusal_body)"
+  case "$body" in *"Not a directory"*) ;; *) note_fail "the export refusal does not carry the error that says why" ;; esac
+  expected_refusal "the commit being pushed could not be exported for linting." Unchecked main "$short" "$body" evidence > "$D/want.unexported"
+  gate_err_is "$D/want.unexported"
+  ref_line 1234567890abcdef1234567890abcdef12345678 nowhere > "$D/refs.unknown"
+  run_gate "$D/refs.unknown"; exit_is 1
+  body="$(refusal_body)"
+  case "$body" in *1234567890abcdef1234567890abcdef12345678*) ;; *) note_fail "the refusal for an unknown object does not carry git's error" ;; esac
+  expected_refusal "the commit being pushed could not be exported for linting." Unchecked nowhere 1234567 "$body" evidence > "$D/want.unknown"
+  gate_err_is "$D/want.unknown"
+  finish
+fi
+
+# A linter that could not be executed (126), was not found (127) or died of a signal is evidence
+# too: only 0 passes and only 1 is "failed"; everything else is "could not run".
+if run gate-linter-other-statuses; then
+  begin gate-linter-other-statuses; new_repo; place_hook
+  for st in 126 127 signal; do
+    g checkout -q -b "lint-$st" main
+    if [ "$st" = signal ]; then stub signal; want=143; else stub status "$st"; want="$st"; fi
+    g add -A; g commit -qm "a linter that ends with $st"
+    try_push "$D/repo" origin "lint-$st"; refused
+    has "PUSH REFUSED — docs-lint could not run on the commit being pushed (it exited $want)."
+  done
+  finish
+fi
+
+# The scratch directory is the gate's own: made with mode 700, and a directory already at its path
+# is a refusal, never adopted (and then deleted by the gate's cleanup). The gate is started through
+# `sh -c ... exec`, which keeps the process id the path is named for. The umask is set to 022 for
+# the runs, so mode 700 can only come from the gate.
+if run gate-scratch-safety; then
+  begin gate-scratch-safety; new_repo
+  stub mode; g add -A; g commit -qm mode; ref_line "$(g rev-parse HEAD)" > "$D/refs.mode"
+  stub std; g add -A; g commit -qm "a passing commit"; ref_line "$(g rev-parse HEAD)" > "$D/refs.pass"
+  old_umask="$(umask)"; umask 022
+  run_gate "$D/refs.mode"; exit_is 1; has "stub: scratch mode drwx------"
+  set +e
+  out="$(cd "$D/repo" && TMPDIR="$CT" sh -c 'mkdir "$TMPDIR/pre-push-gate.$$" && echo planted > "$TMPDIR/pre-push-gate.$$/planted" && exec sh "$1" origin url < "$2"' \
+    planted "$SRC/hooks/pre-push-gate" "$D/refs.pass" 2>&1)"; rc=$?
+  set -e
+  umask "$old_umask"
+  exit_is 1; has "$UNEXPORTED"
+  [ "$(cat "$CT"/pre-push-gate.*/planted 2>/dev/null)" = planted ] || note_fail "the directory already at the scratch path was adopted or removed"
+  rm -rf "$CT"/pre-push-gate.*
+  finish
+fi
+
+# A relative TMPDIR is resolved against the directory the hook runs in, and a passing commit passes.
+if run gate-relative-tmpdir; then
+  begin gate-relative-tmpdir; new_repo; place_hook
+  mkdir -p "$D/repo/rel-tmp"; commit_good
+  PT=rel-tmp; try_push "$D/repo" origin main; PT="$CT"
+  silent; reached main
+  [ -z "$(ls -A "$D/repo/rel-tmp")" ] || note_fail "the gate left scratch in the relative TMPDIR"
+  finish
+fi
+
+# A gate that lost its mode bit (core.fileMode=false, or a skipped chmod) still runs: the wrapper
+# tests it with -f and runs it with sh.
+if run gate-mode-bit-lost; then
+  begin gate-mode-bit-lost; new_repo; place_hook
+  commit_bad; chmod -x "$D/repo/scripts/hooks/pre-push-gate"
+  [ ! -x "$D/repo/scripts/hooks/pre-push-gate" ] || note_fail "precondition: the gate is still executable"
+  try_push "$D/repo" origin main; refused; has "$REFUSED"
+  finish
+fi
+
 # --- the gate installer: FR-003 -------------------------------------------------------------------
 
 # A fresh clone: the wrapper is written, executable, and its contract lines are in place.
 if run install-fresh; then
   begin install-fresh; new_repo
   run_installer gate
-  exit_is 0; has "Pre-push gate installed."; has "  hook:   $(HOOKF)"
+  exit_is 0; out_is "$(expected_gi_installed "$(HOOKF)" '')" "the install summary"
   [ -x "$(HOOKF)" ] || note_fail "the wrapper is not executable"
   case "$(line_of 2 "$(HOOKF)")" in "# PR_QUEUE_WRAPPER"*) ;; *) note_fail "the second line is not the marker line" ;; esac
-  wrapper_lines ''
+  wrapper_lines ''; wrapper_is ''
   finish
 fi
 
@@ -807,7 +1030,7 @@ if run install-foreign-plain; then
   begin install-foreign-plain; new_repo; foreign_hook > "$(HOOKF)"; chmod +x "$(HOOKF)"; cp "$(HOOKF)" "$D/orig"
   run_installer gate
   exit_is 3; has "LEFT ALONE"; has "it is not ours"
-  [ "$(printed_block)" = "$(expected_block '')" ] || note_fail "the output does not carry the block"
+  out_is "$(expected_gi_foreign "$(HOOKF)" none '')" "the output for a foreign hook"
   same_file "$D/orig" "$(HOOKF)" "the foreign hook was changed"
   finish
 fi
@@ -847,6 +1070,30 @@ if run install-tilde-hookspath; then
   exit_is 0; has "  hook:   $D/home/ghooks/pre-push"; lacks "relative"
   [ -x "$D/home/ghooks/pre-push" ] || note_fail "no wrapper under the home directory's ghooks"
   commit_bad; try_push_env "$D/repo" HOME="$D/home" origin main; refused; has "$REFUSED"
+  finish
+fi
+
+# A symbolic link at the path whose target does not exist is not this template's wrapper: left
+# alone, as any foreign hook is, and the link is untouched.
+if run install-dangling-symlink; then
+  begin install-dangling-symlink; new_repo; ln -s "$D/nowhere" "$(HOOKF)"
+  run_installer gate; exit_is 3
+  out_is "$(expected_gi_foreign "$(HOOKF)" none '')" "the output for a dangling symlink"
+  if [ ! -L "$(HOOKF)" ] || [ -e "$(HOOKF)" ] || [ "$(readlink "$(HOOKF)")" != "$D/nowhere" ]; then
+    note_fail "the dangling symlink was changed"
+  fi
+  finish
+fi
+
+# The gate installer's verdict on a block it cannot call current: several sdd_q= lines, or none.
+if run install-block-stale; then
+  begin install-block-stale; new_repo
+  { echo '#!/bin/sh'; expected_block "$D/q-one"; printf "sdd_q='%s'\n" "$D/q-two"; } > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer gate; exit_is 3
+  out_is "$(expected_gi_foreign "$(HOOKF)" stale '' 'more than one queue')" "the verdict on two sdd_q= lines"
+  { echo '#!/bin/sh'; expected_block '' | grep -v '^sdd_q='; } > "$(HOOKF)"
+  run_installer gate; exit_is 3
+  out_is "$(expected_gi_foreign "$(HOOKF)" stale '' 'no queue')" "the verdict on a block with no sdd_q= line"
   finish
 fi
 
@@ -920,6 +1167,7 @@ if run compose-gate-over-queue-wrapper; then
   wrapper_08643d9 "$QD" > "$(HOOKF)"; chmod +x "$(HOOKF)"
   run_installer gate
   exit_is 0; has "  queue:  $QD"; wrapper_lines "$QD"
+  out_is "$(expected_gi_installed "$(HOOKF)" "$QD")" "the install summary"; wrapper_is "$QD"
   g checkout -q -b spec-1/x; commit_good; hold_lock spec-2/other
   try_push "$D/repo" origin spec-1/x; refused; has "$LOCKED"
   finish
@@ -941,7 +1189,8 @@ fi
 
 if run compose-queue-over-gate; then
   begin compose-queue-over-gate; new_repo; place_hook
-  run_installer queue; exit_is 0; wrapper_lines "$(qdir)"
+  run_installer queue; exit_is 0; wrapper_lines "$(qdir)"; wrapper_is "$(qdir)"
+  has "  gate:      scripts/hooks/pre-push-gate, run first, from the worktree a push is made from"
   finish
 fi
 
@@ -976,6 +1225,7 @@ if run queue-foreign-hand-marked; then
   foreign_hand_marked "$QD" > "$(HOOKF)"; chmod +x "$(HOOKF)"; cp "$(HOOKF)" "$D/orig"
   run_installer queue
   exit_is 3; has "LEFT ALONE"; same_file "$D/orig" "$(HOOKF)" "the hand-marked foreign hook was replaced"
+  qi_is "$(expected_qi_foreign "$(HOOKF)" none "$QD")" "the output for a foreign hook"
   finish
 fi
 
@@ -985,10 +1235,12 @@ if run block-printed; then
   begin block-printed; new_repo; foreign_hook > "$(HOOKF)"; chmod +x "$(HOOKF)"
   run_installer gate
   [ "$(printed_block)" = "$(expected_block '')" ] || note_fail "the gate installer's block is not the spec's"
-  has "before anything in that hook that reads standard input"; has "consumes standard input"
+  has "before anything in that hook that reads standard input"; has "gives the same refs back on standard input"
+  out_is "$(expected_gi_foreign "$(HOOKF)" none '')" "the gate installer's output"
   run_installer queue
   [ "$(printed_block)" = "$(expected_block "$(qdir)")" ] || note_fail "the queue installer's block is not the spec's"
-  has "before anything in that hook that reads standard input"; has "consumes standard input"
+  has "before anything in that hook that reads standard input"; has "gives the same refs back on standard input"
+  qi_is "$(expected_qi_foreign "$(HOOKF)" none "$(qdir)")" "the queue installer's output"
   finish
 fi
 
@@ -998,8 +1250,11 @@ fi
 if run block-pasted; then
   begin block-pasted; new_repo; foreign_hook > "$(HOOKF)"; chmod +x "$(HOOKF)"
   run_installer queue; exit_is 3
-  { echo '#!/bin/sh'; printed_block; printf 'touch "%s"\nexit 0\n' "$D/own-lines-ran"; } > "$D/pasted"
-  [ "$(printed_block | wc -l | tr -d ' ')" = 13 ] || note_fail "the queue installer printed no whole block to paste"
+  # The hook records what git gave it, then the block, then the hook's own lines, which record what
+  # they read on standard input: the same bytes, because the block gives the refs back.
+  { echo '#!/bin/sh'; printf 'cat > "%s"; exec 0< "%s"\n' "$D/git-gave" "$D/git-gave"; printed_block
+    printf 'cat > "%s"\ntouch "%s"\nexit 0\n' "$D/own-lines-read" "$D/own-lines-ran"; } > "$D/pasted"
+  [ "$(printed_block | wc -l | tr -d ' ')" = 16 ] || note_fail "the queue installer printed no whole block to paste"
   cp "$D/pasted" "$(HOOKF)"
   g checkout -q -b spec-1/x; commit_bad; hold_lock spec-1/x
   try_push "$D/repo" origin spec-1/x; refused; has "$REFUSED"
@@ -1009,6 +1264,8 @@ if run block-pasted; then
   hold_lock spec-1/x
   try_push "$D/repo" origin spec-1/x; exit_is 0
   [ -e "$D/own-lines-ran" ] || note_fail "the hook's own lines did not run after the allowed push"
+  [ -s "$D/git-gave" ] || note_fail "git gave the hook no refs"
+  same_file "$D/git-gave" "$D/own-lines-read" "the hook's own lines did not read the refs git gave"
   finish
 fi
 
@@ -1033,6 +1290,8 @@ if run block-stale; then
     run_installer queue
     exit_is 3; has "$REPLACE"
     [ "$(printed_block)" = "$(expected_block "$QD")" ] || note_fail "$variant: the printed block does not carry the installer's queue"
+    case "$variant" in empty) names="no queue" ;; other) names="$D/another queue" ;; two) names="more than one queue" ;; esac
+    qi_is "$(expected_qi_foreign "$(HOOKF)" stale "$QD" "$names")" "$variant: the verdict"
     same_file "$D/orig" "$(HOOKF)" "$variant: the hook was changed"
   done
   finish
@@ -1045,6 +1304,8 @@ if run block-current; then
   { echo '#!/bin/sh'; expected_block "$QD"; } > "$(HOOKF)"; chmod +x "$(HOOKF)"
   run_installer queue
   exit_is 3; has "$CURRENT"; lacks "must be replaced"; lacks "nothing is enforced"; lacks "nothing enforces it"
+  lacks "THE HOOK WAS NOT INSTALLED"; lacks "Paste the block below"
+  qi_is "$(expected_qi_foreign "$(HOOKF)" current "$QD")" "the verdict on a current block"
   finish
 fi
 
@@ -1056,9 +1317,62 @@ if run block-gate-keeps-queue; then
   run_installer gate
   exit_is 3; has "$CURRENT"
   [ "$(printed_block)" = "$(expected_block "$D/some queue")" ] || note_fail "the printed block does not keep the block's queue"
+  out_is "$(expected_gi_foreign "$(HOOKF)" current "$D/some queue")" "the verdict on a current block"
   foreign_hook > "$(HOOKF)"
   run_installer gate
   [ "$(printed_block)" = "$(expected_block '')" ] || note_fail "the printed block for a hook with no block is not empty-queued"
+  out_is "$(expected_gi_foreign "$(HOOKF)" none '')" "the output for a hook with no block"
+  finish
+fi
+
+# The queue installer's rule for whose hook a dangling symbolic link is: the same as the gate
+# installer's. It is left alone, not replaced.
+if run queue-dangling-symlink; then
+  begin queue-dangling-symlink; new_repo; ln -s "$D/nowhere" "$(HOOKF)"
+  run_installer queue; exit_is 3; has "LEFT ALONE"
+  qi_is "$(expected_qi_foreign "$(HOOKF)" none "$(qdir)")" "the output for a dangling symlink"
+  if [ ! -L "$(HOOKF)" ] || [ -e "$(HOOKF)" ] || [ "$(readlink "$(HOOKF)")" != "$D/nowhere" ]; then
+    note_fail "the dangling symlink was changed"
+  fi
+  finish
+fi
+
+# A hook carries the block only when one of its lines is the block's first line: an sdd_q= line on
+# its own says nothing about a block, and the queue installer must not give a verdict on one.
+if run queue-block-first-line; then
+  begin queue-block-first-line; new_repo; QD="$(qdir)"
+  printf '#!/bin/sh\nsdd_q='"'"'%s'"'"'\nexit 0\n' "$QD" > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer queue; exit_is 3; lacks "The block in that hook"
+  qi_is "$(expected_qi_foreign "$(HOOKF)" none "$QD")" "the output for a hook with no block"
+  finish
+fi
+
+# The block gives the refs back: a hook's own line after it, which counts the ref lines it reads as
+# `git lfs pre-push` reads them, sees as many as git gave, and none when there is nothing to send. A
+# failing commit is still refused. Then the hook is run directly with one ref line and no newline.
+if run block-gives-refs-back; then
+  begin block-gives-refs-back; new_repo; foreign_hook > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer gate; exit_is 3
+  { echo '#!/bin/sh'; printf 'cat > "%s"; exec 0< "%s"\n' "$D/git-gave" "$D/git-gave"; printed_block
+    printf '%s\n' 'n=0; while read -r l || [ -n "$l" ]; do n=$((n + 1)); done'
+    printf 'echo "$n" > "%s"\nexit 0\n' "$D/own-count"; } > "$(HOOKF)"
+  g checkout -q -b r1; commit_good r1; g checkout -q -b r2; commit_good r2
+  try_push "$D/repo" origin r1 r2; silent
+  [ "$(wc -l < "$D/git-gave" | tr -d ' ')" = 2 ] || note_fail "precondition: git did not give the hook two ref lines"
+  [ "$(cat "$D/own-count" 2>/dev/null)" = 2 ] || note_fail "the hook's own line read $(cat "$D/own-count" 2>/dev/null) ref line(s), wanted 2"
+  rm -f "$D/git-gave" "$D/own-count"
+  try_push "$D/repo" origin r1 r2; exit_is 0
+  if [ -e "$D/git-gave" ]; then
+    [ ! -s "$D/git-gave" ] || note_fail "precondition: git gave refs for a push with nothing to send"
+    [ "$(cat "$D/own-count" 2>/dev/null)" = 0 ] || note_fail "the hook's own line read refs on a push with nothing to send"
+  fi
+  commit_bad; try_push "$D/repo" origin r2; refused; has "$REFUSED"
+  g checkout -q r1
+  set +e
+  ( cd "$D/repo" && printf 'refs/heads/r1 %s refs/heads/r1 %s' "$(g rev-parse r1)" "$ZERO" | env TMPDIR="$CT" sh "$(HOOKF)" origin url ) > /dev/null 2>&1; hrc=$?
+  set -e
+  [ "$hrc" = 0 ] || note_fail "the hook run directly with an unterminated line exited $hrc"
+  [ "$(cat "$D/own-count" 2>/dev/null)" = 1 ] || note_fail "with an unterminated line, the hook's own line read $(cat "$D/own-count" 2>/dev/null) ref line(s), wanted 1"
   finish
 fi
 
@@ -1148,7 +1462,7 @@ echo "hooks-test: $pass passed, $fail failed."
 # the run. Every unfiltered run is held to it; a filtered run only with HOOKS_TEST_FLOOR=1, which
 # is how the floor's own probe below shows it fires. When cases are added, re-derive it to two
 # below the new count rather than leaving it to go stale under a growing corpus.
-CASES_MIN=67
+CASES_MIN=77
 if { [ -z "$FILTER" ] || [ -n "${HOOKS_TEST_FLOOR:-}" ]; } && [ "$((pass + fail))" -lt "$CASES_MIN" ]; then
   echo "hooks-test: only $((pass + fail)) case(s) ran, against a floor of $CASES_MIN. The corpus has shrunk"
   echo "or gone missing; if cases were removed on purpose, lower CASES_MIN in the same change."
@@ -1213,7 +1527,7 @@ artifact_parses() {
       foreign_hook > "$A/.git/hooks/pre-push"; chmod +x "$A/.git/hooks/pre-push"
       run_mutant_installer "$2" "$3" "$A" | extract_block > "$2/artifact-block.sh"
       if [ "$(sed -n 1p "$2/artifact-block.sh")" != "$BLOCK_TOP" ] ||
-         [ "$(sed -n '$p' "$2/artifact-block.sh")" != '# --- end of the pasted block; the pushed refs are in $sdd_refs ---' ]; then
+         [ "$(sed -n '$p' "$2/artifact-block.sh")" != "$BLOCK_END" ]; then
         echo "the mutant printed no block to parse"; return 1
       fi
       if ! sh -n "$2/artifact-block.sh" 2>/dev/null; then echo "the block the mutant prints does not parse"; return 1; fi ;;
@@ -1311,6 +1625,29 @@ plant qi-foreign-anywhere   logic $QI 's#^  if sed -n .2p. "\$HOOK" 2>/dev/null 
 plant qi-block-compare      logic $QI 's#^  if \[ "\$block_n" -eq 1 \] && \[ "\$block_line" = "sdd_q=.\$Q." \]; then$#  if true; then#' block-stale
 plant qi-different-queue    logic $QI 's#^    if \[ -n "\$existing_q" \] && \[ "\$existing_q" != "\$Q" \]; then$#    if false; then#' compose-different-queue
 plant qi-current-quiet      logic $QI 's#^if \[ "\$block_verdict" != current \]; then unenforced=1; fi$#if true; then unenforced=1; fi#' block-current
+plant qi-dangling           logic $QI 's#^if \[ "\$hook_status" = installed \] && { \[ -e "\$HOOK" \] || \[ -L "\$HOOK" \]; }; then$#if [ "$hook_status" = installed ] \&\& [ -e "$HOOK" ]; then#' queue-dangling-symlink
+plant qi-block-first-line   logic $QI 's#^if \[ "\$hook_status" = blocked \] && grep -qxF "\$BLOCK_FIRST" "\$HOOK" 2>/dev/null; then$#if [ "$hook_status" = blocked ] \&\& grep -qF "sdd_q=" "$HOOK" 2>/dev/null; then#' queue-block-first-line
+plant qi-gate-line          logic $QI 's#^              echo "  gate:      scripts/hooks/pre-push-gate, run first, from the worktree a push is made from" ;;$#              : ;;#' compose-queue-over-gate
+plant qi-block-gives-back   block $QI 's#^\[ -z "\$sdd_refs" \] || exec 0<<SDD_REFS$#[ -z "$sdd_refs" ] || : 0<<SDD_REFS#' block-pasted
+
+# Added after the execution review: each was a mutant that changed what a person sees and passed
+# every case. Each now has the case it names.
+plant lint-exit-narrowed    logic $G 's#^    \*) refuse "docs-lint could not run#    2) refuse "docs-lint could not run#'     gate-linter-other-statuses
+plant refused-sticky        logic $G 's#^    0) ;;$#    0) refused=0 ;;#'                                                        gate-two-commits-one-failing
+plant linter-every-line     logic $G 's#^    1) refuse "\$FAILED" Refused "\$sha" "\$short" "\$(cat "\$SCRATCH/out.\$n")"#    1) refuse "$FAILED" Refused "$sha" "$short" "$(head -1 "$SCRATCH/out.$n")"#' gate-refusal-text
+plant commit-advice         logic $G 's#^NOT_COMMITTED=.*#NOT_COMMITTED=""#'                                                         gate-refusal-text
+plant not-evidence          logic $G "s#^NOT_EVIDENCE=.*#NOT_EVIDENCE=''#"                                                          gate-refusal-text
+plant export-error-shown    logic $G 's#refuse "\$UNEXPORTED" Unchecked "\$sha" "\$short" "\$err" "\$NOT_EVIDENCE"#refuse "$UNEXPORTED" Unchecked "$sha" "$short" "" "$NOT_EVIDENCE"#' gate-refusal-text
+plant scratch-no-adopt      logic $G 's#err="\$( (umask 077; mkdir "\$d" \&\& mkdir "\$d/tmp") 2>&1)"#err="$( (umask 077; mkdir -p "$d/tmp") 2>\&1)"#' gate-scratch-safety
+plant scratch-umask         logic $G 's#(umask 077; mkdir "\$d"#(mkdir "$d"#'                                                     gate-scratch-safety
+plant tmpdir-absolute       logic $G 's#^    case "\$base" in /\*) ;; \*) base="\$PWD/\$base" ;; esac$#    :#'                        gate-relative-tmpdir
+plant wrapper-gate-mode     wrapper $GI 's#^if \[ -n "\$top" \] && \[ -f "\$top/\$GATE" \]; then$#if [ -n "$top" ] \&\& [ -x "$top/$GATE" ]; then#' gate-mode-bit-lost
+plant wrapper-gate-run-sh   wrapper $GI 's#^  printf .%s\\n. "\$refs" | sh "\$top/\$GATE" "\$@" || rc=1$#  printf "%s\\n" "$refs" | "$top/$GATE" "$@" || rc=1#' gate-mode-bit-lost
+plant gi-stale-names        logic $GI 's#if \[ "\$block_n" -eq 0 \]; then block_names="no queue"; else block_names="more than one queue"; fi#block_names="no queue"#' install-block-stale
+plant gi-block-count        logic $GI 's#^    if \[ "\$block_n" -eq 1 \]; then$#    if [ "$block_n" -ge 1 ]; then#'                 install-block-stale
+plant gi-dangling           logic $GI 's#^if \[ ! -e "\$HOOK" \] && \[ ! -L "\$HOOK" \]; then$#if [ ! -e "$HOOK" ]; then#'             install-dangling-symlink
+plant gi-block-gives-back   block $GI 's#^\[ -z "\$sdd_refs" \] || exec 0<<SDD_REFS$#[ -z "$sdd_refs" ] || : 0<<SDD_REFS#'          block-gives-refs-back
+plant gi-current-quiet      logic $GI 's#^    if \[ "\$block_verdict" = current \]; then$#    if false; then#'                          block-gate-keeps-queue
 
 echo "----"
 echo "hooks-test sweep: $splant plant(s) broke their cases, $sfail failed."

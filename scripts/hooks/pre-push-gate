@@ -126,10 +126,14 @@ while IFS= read -r sha <&3; do
 
   # Export it under TMPDIR, by name: `mktemp -d` with no template makes a directory somewhere
   # else when TMPDIR is unusable, and the check would then run where nobody looked. A path that
-  # already exists is a refusal, never a directory adopted and later removed.
+  # already exists is a refusal, never a directory adopted and later removed. A relative TMPDIR
+  # is made absolute first: git resolves a relative index path after moving into the export's
+  # work tree, so the export would hold nothing and the linter would be blamed for it.
   export_rc=1; err=""
   if [ -z "$SCRATCH" ]; then
-    d="${TMPDIR:-/tmp}/pre-push-gate.$$"
+    base="${TMPDIR:-/tmp}"
+    case "$base" in /*) ;; *) base="$PWD/$base" ;; esac
+    d="$base/pre-push-gate.$$"
     err="$( (umask 077; mkdir "$d" && mkdir "$d/tmp") 2>&1)" && SCRATCH="$d"
   fi
   if [ -n "$SCRATCH" ]; then
