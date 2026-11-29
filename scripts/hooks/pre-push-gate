@@ -64,9 +64,11 @@ NL='
 
 # The pushed refs. `pairs` holds one "<sha> <branch>" line per ref that is ours to judge, and
 # `shas` one line per DISTINCT commit, in the order git named them. Keyed on the REMOTE ref,
-# because that is the ref that decides what appears on the remote.
+# because that is the ref that decides what appears on the remote. A last line with no newline
+# is still read: `read` returns non-zero on it after filling the variables, and skipping it would
+# let that ref through unjudged.
 pairs=""; shas=""
-while read -r lref lsha rref _rsha; do
+while read -r lref lsha rref _rsha || [ -n "${lref:-}" ]; do
   [ -n "$rref" ] || continue
   case "$rref" in refs/heads/*) branch="${rref#refs/heads/}" ;; *) continue ;; esac
   [ "$lref" = "(delete)" ] && continue

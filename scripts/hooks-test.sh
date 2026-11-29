@@ -611,6 +611,18 @@ if run gate-empty-stdin; then
   finish
 fi
 
+# A last ref line with no trailing newline is judged like any other. git always ends its lines, so
+# this is run directly; a gate that skipped such a line would let a failing commit through.
+if run gate-unterminated-line; then
+  begin gate-unterminated-line; new_repo
+  commit_bad
+  printf 'refs/heads/main %s refs/heads/main %s' "$(g rev-parse HEAD)" "$ZERO" > "$D/refs"
+  [ "$(tail -c 1 "$D/refs" | od -An -c | tr -d ' ')" != '\n' ] || note_fail "precondition: the ref line ends in a newline"
+  run_gate "$D/refs"
+  exit_is 1; has "$REFUSED"; has "FAIL  bad-x.md is present"; ref_line_has main
+  finish
+fi
+
 # An object the repository does not have is evidence, not an exemption. Run directly, because git
 # will not push an object it does not have.
 if run gate-unknown-object; then
@@ -1113,7 +1125,7 @@ echo "hooks-test: $pass passed, $fail failed."
 # the run. Every unfiltered run is held to it; a filtered run only with HOOKS_TEST_FLOOR=1, which
 # is how the floor's own probe below shows it fires. When cases are added, re-derive it to two
 # below the new count rather than leaving it to go stale under a growing corpus.
-CASES_MIN=65
+CASES_MIN=66
 if { [ -z "$FILTER" ] || [ -n "${HOOKS_TEST_FLOOR:-}" ]; } && [ "$((pass + fail))" -lt "$CASES_MIN" ]; then
   echo "hooks-test: only $((pass + fail)) case(s) ran, against a floor of $CASES_MIN. The corpus has shrunk"
   echo "or gone missing; if cases were removed on purpose, lower CASES_MIN in the same change."
@@ -1235,6 +1247,7 @@ plant export-attrs      logic $G 's#GIT_INDEX_FILE="\$3" GIT_WORK_TREE="\$2" git
 plant export-sparse     logic $G 's#^  GIT_INDEX_FILE="\$3" git read-tree "\$1" &&$#  GIT_INDEX_FILE="$3" GIT_WORK_TREE="$2" git read-tree --reset -u "$1" \&\&#' gate-sparse-complete
 plant lint-once         logic $G 's#case "\$NL\$shas" in \*"\$NL\$lsha\$NL"\*) ;;#case "$NL$shas" in never) ;;#'    gate-two-refs-one-commit
 plant every-branch      logic $G 's#printf "%s%s", sep, \$2; sep = ", "#printf "%s", $2#'                            gate-two-refs-one-commit
+plant unterminated-line logic $G 's#^while read -r lref lsha rref _rsha || \[ -n "\${lref:-}" \]; do$#while read -r lref lsha rref _rsha; do#' gate-unterminated-line
 plant final-exit        logic $G 's#^\[ "\$refused" -eq 0 \] || exit 1$#[ "$refused" -eq 0 ] || exit 0#'              gate-failing-commit
 plant stderr-only       logic $G 's#^  } >&2$#  }#'                                                                    gate-refusals-stderr
 plant exit-cleanup      logic $G "s#^trap '\\[ -z \"\\\$SCRATCH\" \\] || rm -rf \"\\\$SCRATCH\"' EXIT\$#trap ':' EXIT#" gate-tmpdir-empty

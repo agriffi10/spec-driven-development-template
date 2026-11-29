@@ -85,7 +85,8 @@ could not be read is refused rather than waved through — consent fails open, e
 A remote that has branches but not the trunk named in `main-branch` is the same case: that is a
 queue pointed at a trunk which does not exist, and reading it as "empty repo, nothing to be behind"
 would disable the check for the whole repository without saying so.
-`PR_QUEUE_BYPASS=1` overrides both refusals. The corpus for those checks is
+`PR_QUEUE_BYPASS=1` overrides both of the queue's refusals. It does not skip the docs-lint gate the
+same wrapper runs, which has its own override, `DOCS_LINT_BYPASS=1`. The corpus for those checks is
 `scripts/pr-queue-test.sh` in the repo, which drives real pushes and asserts each refusal's text,
 then breaks each check in a copy of the hook and asserts its cases go red.
 

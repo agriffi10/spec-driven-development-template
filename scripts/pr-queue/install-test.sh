@@ -9,7 +9,12 @@
 # none, and an INVALID ERE left the count empty and compared it as an integer. Both were found by
 # review rather than by running it. A summary nobody tests is a summary that reports what it likes.
 # The hook-handling cases exist because the dangerous direction is silent: a wrapper repointed at
-# a fresh empty queue, or a zero-byte hook, both install cleanly and say so.
+# a fresh empty queue, or a zero-byte hook, both install cleanly and say so. They cover the
+# wrapper's contract lines (the marker on line 2, Q= on line 3, GATE= on line 4), a wrapper written
+# by scripts/hooks/install.sh with no queue being upgraded, and a hook of the user's own: left
+# alone with the block to paste printed, left alone when the line this installer used to advise
+# (which ends in the marker) was added to it by hand, and, when it already carries the block,
+# called current only if the block names this queue and told to replace it whole otherwise.
 #
 # Each case asserts the specific TEXT, not only the exit code: the pattern states differ mostly in
 # what they say, and several of them exit 0.
