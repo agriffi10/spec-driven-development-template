@@ -75,13 +75,25 @@ template repository itself.
   change.
 - **A timeout on the linter.** A commit whose `scripts/docs-lint.sh` never returns holds the push
   until it is interrupted.
-- **A repository with a filter that fetches.** Exporting the commit checks its files out, and a
-  checkout runs the filters the repository configures: a smudge filter set in a throwaway
-  repository's configuration ran during an export of a commit with a file under it, on git 2.54.0.
-  In a repository whose filter fetches, of which git-lfs is the usual one, the export can therefore
-  contact the network during a push. Nothing in this spec prevents or detects that. FR-001's
-  criterion about remotes covers the git subcommands the gate itself calls, not what a configured
-  filter does.
+- **A repository whose export reaches the network: a filter that fetches, or a partial clone.**
+  Exporting the commit checks its files out, and there are two known ways that checkout contacts a
+  remote without the gate asking for it. The first is a filter. A checkout runs the filters the
+  repository configures: a smudge filter set in a throwaway repository's configuration ran during
+  an export of a commit with a file under it, on git 2.54.0. In a repository whose filter fetches,
+  of which git-lfs is the usual one, the export can therefore contact the network during a push.
+  The second is a partial clone, where git itself fetches the blobs the export needs and the clone
+  does not have. In a throwaway `--filter=blob:none` clone on git 2.54.0, with two blobs of the
+  commit missing, an export by `git read-tree` followed by `git checkout-index -a` wrote both files
+  and left no blob missing, and git's trace showed it starting `git fetch origin` from its own exec
+  path. A `git` placed first on `PATH`, which is how FR-001's criterion watches the gate, recorded
+  `read-tree` and `checkout-index` and no `fetch`. Nothing in this spec prevents or detects either.
+  FR-001's criterion about remotes covers the git subcommands the gate itself calls, not what a
+  configured filter does and not what git fetches on its own account.
+- **A sparse checkout that leaves `scripts/hooks/` out.** A pushing worktree whose sparse set omits
+  `scripts/hooks/` has no copy of the gate to run, so the wrapper runs none and that worktree's
+  pushes go through in silence. That follows from the wrapper running the pushing worktree's own
+  copy of the gate (D4), and it is the same behaviour FR-003 states for any tree that has no
+  `scripts/hooks/pre-push-gate`.
 - **A push made with `git push --no-verify`.** git skips every `pre-push` hook for it, so the wrapper,
   the gate and the PR queue's hook do not run and nothing is printed. That is inherent to a hook on
   the pushing side (D1) and is the same limit the queue's hook already has. Nothing in this spec
@@ -179,8 +191,9 @@ is proved by defeating each check in turn.
 **Technical constraints.**
 
 - Every new script is POSIX `sh` with no dependency beyond git and the standard utilities the
-  existing scripts already use. The gate itself calls no git subcommand that contacts a remote; what
-  a filter the repository configures does during the export is a known limit (*Out of Scope*).
+  existing scripts already use. The gate itself calls no git subcommand whose job is to contact a
+  remote; an export can still reach the network through a configured filter or in a partial clone,
+  and both are known limits (*Out of Scope*).
 - **The signal rule.** `scripts/signal-test.sh` runs in CI in this repository and holds every tracked
   file under `scripts/` that contains a `trap` to exactly two lines, `trap '<cleanup>' EXIT` followed
   by one column-0 `trap 'exit N' HUP INT PIPE TERM`, and it runs a copy of each such script from the
@@ -278,14 +291,14 @@ including a signal. A push that passes prints nothing at all.
 - [ ] A gate run changes nothing in the repository: `git status --porcelain`,
       `git for-each-ref refs/heads refs/tags` and `git worktree list` in the pushing worktree are
       identical before and after an allowed push and before and after a refused one.
-- [ ] The gate itself calls no git subcommand that contacts a remote: with the gate run directly (not
-      through a push, because git puts its own directory first on a hook's `PATH` and a shim would
-      see nothing the gate does) and a
+- [ ] The gate itself calls no git subcommand whose job is to contact a remote: with the gate run
+      directly (not through a push, because git puts its own directory first on a hook's `PATH` and
+      a shim would see nothing the gate does) and a
       `git` placed first on `PATH` that records its arguments and then runs the real one, a run over a
       failing commit and one over a passing commit each record at least one git call and record no
-      `fetch`, `pull`, `push`, `ls-remote`, `remote` or `clone` subcommand. (What a filter the
-      repository configures does during the export is outside this criterion, and is named in
-      *Out of Scope*.)
+      `fetch`, `pull`, `push`, `ls-remote`, `remote` or `clone` subcommand. (What a configured filter
+      does during the export, and what git itself fetches in a partial clone, are outside this
+      criterion and are named in *Out of Scope*.)
 - [ ] The shipped linter runs correctly in the exported tree: in a throwaway repository holding the
       shipped `scripts/docs-lint.sh`, `scripts/frontmatter.awk` and `scripts/gen-index.sh` and a
       minimal conformant tree that carries a `CLAUDE.md` and a `docs/process/` with its router (the
@@ -752,10 +765,10 @@ person installs the gate once in each clone.
       file, limited to the path `.claude/skills/spec-driven/SKILL.md` as the lookup in the paragraph
       for #27 is, since a commit cannot name its own SHA. The path limit is part of the criterion,
       because this spec's own file has carried the paragraph's opening phrase since commit `00b0c60`,
-      so the lookup without the limit resolves to that commit: at commit `c72d4f8`,
-      `git log --oneline -S'Updating a repo scaffolded before the pre-push gate'` prints one line,
-      for `00b0c60`, and the same command ending in `-- .claude/skills/spec-driven/SKILL.md` prints
-      nothing. The paragraph also says to merge the two
+      so the lookup without the limit resolves to that commit:
+      `git log --oneline -S'Updating a repo scaffolded before the pre-push gate' 00b0c60` prints one
+      line, for `00b0c60`, and the same command ending in `-- .claude/skills/spec-driven/SKILL.md`
+      prints nothing. The paragraph also says to merge the two
       permission entries into `.claude/settings.json` by hand; says to make the three new scripts
       executable; says a person runs `sh scripts/hooks/install.sh` once in every clone and that a
       clone with the PR queue installed keeps its queue; and gives the one `CLAUDE.md` line to bring
