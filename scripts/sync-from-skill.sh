@@ -25,6 +25,8 @@ chmod +x "$ROOT/scripts/spec-lint.sh" \
          "$ROOT/scripts/docs-lint-test.sh" \
          "$ROOT/scripts/gen-index.sh" \
          "$ROOT/scripts/pr-queue-test.sh" \
+         "$ROOT/scripts/hooks-test.sh" \
+         "$ROOT/scripts/hooks/pre-push-gate" \
          "$ROOT/scripts/pr-queue/queue.sh" \
          "$ROOT/scripts/pr-queue/pre-push" \
          "$ROOT/scripts/pr-queue/install.sh" \
