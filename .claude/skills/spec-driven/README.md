@@ -15,7 +15,9 @@ fresh-context review gate, watch PRs/main, and run the completion ritual. The fu
   repo. This is the **source of truth**; the repo root mirrors it (run `scripts/sync-from-skill.sh`
   after editing here, and commit both). `scripts/check-mirror.sh` runs in CI and goes red if the two
   drift in either direction — including the orphan a payload *deletion* leaves at the root, which the
-  sync cannot clean up. It is not a required status check yet, so red does not block a merge.
+  sync cannot clean up. `scripts/check-mirror-test.sh` runs before it in the same workflow and tests
+  the check itself, with a fixture for each finding and each refusal message. The workflow is not a
+  required status check yet, so red does not block a merge.
 
 ## Using it
 

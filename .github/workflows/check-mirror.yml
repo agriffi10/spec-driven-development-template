@@ -13,11 +13,28 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   check-mirror:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The steps below do run git, but only locally: the mirror check and the signal test
+          # read this checkout's index, and the corpus builds throwaway repositories in scratch.
+          # Nothing fetches or pushes, so no step needs the token; don't leave it on disk.
+          persist-credentials: false
+      # The corpus first: a green mirror check proves this tree passes, and only the corpus
+      # proves a check still fires. It trips every finding and every refusal the check prints a
+      # message for, each in a fixture built for it, then breaks each check that has a plant, in a
+      # copy of the script, and requires every case named for it to go red. The sweep knows only
+      # the checks someone planted: a check added without a plant passes it untested.
+      # It needs no signal reset, unlike the signal test below: it sends no signal, and it passes
+      # with SIGPIPE ignored, which is how the runner starts a step.
+      - name: Run the mirror-check corpus and its mutation sweep
+        run: sh scripts/check-mirror-test.sh
       - name: Check the root scaffold matches the skill payload
         run: sh scripts/check-mirror.sh
       # Every script that traps a signal must exit on it. Here rather than in a path-filtered
