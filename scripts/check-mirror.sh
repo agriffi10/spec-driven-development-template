@@ -23,16 +23,20 @@
 # What is root-only BY DESIGN is exempt from the root -> payload walk, and named
 # in two lists below: exact files, and whole directories. An exemption is the one
 # thing here that can make a real orphan pass, so each entry is itself checked —
-# a listed file must exist, a listed directory must hold a tracked file, and the
-# payload must ship nothing under a listed directory.
+# it must be written the way `git ls-files` prints a path, a listed file must
+# exist, a listed directory must hold a tracked file, and the payload must ship
+# nothing under a listed directory.
 #
 # FAIL (exit 1): a file is missing, differs, is orphaned, or differs in mode, or
 #                an exemption below no longer describes the tree.
 # PASS (exit 0): the root is exactly the payload plus the root-only files and
 #                the contents of the root-only directories below.
 # ERROR (exit 2): the repo, payload or file list is not in a shape this can
-#                 compare — a vacuous pass is refused rather than reported. Also
-#                 a run stopped by a signal (HUP, INT, PIPE or TERM).
+#                 compare — a vacuous pass is refused rather than reported. So
+#                 is a malformed entry in one of the two lists below (`./x`,
+#                 `x/`, a glob): each is named, with what is wrong with it,
+#                 before anything is compared. Also a run stopped by a signal
+#                 (HUP, INT, PIPE or TERM).
 #
 # File lists come from `git ls-files`, not `find`, for two reasons: it lists
 # what the repo actually ships (so .DS_Store, node_modules/ and anything else
@@ -41,6 +45,8 @@
 # .git and reported green on a repo path containing a space.
 #
 # Usage: scripts/check-mirror.sh
+# Its fixture corpus and mutation sweep: sh scripts/check-mirror-test.sh — run it
+# whenever this file changes. CI runs it before this check.
 # POSIX sh — no bashisms; runs anywhere /bin/sh exists (CI runs dash).
 
 set -eu
@@ -49,14 +55,25 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PAYLOAD_PREFIX='.claude/skills/spec-driven/template'
 SKILL_TEMPLATE="$ROOT/$PAYLOAD_PREFIX"
 
-# Root files that are deliberately NOT mirrored, because they cannot be: the
-# first two describe this repo rather than the scaffold, the third publishes this
-# repo's skill as a Claude Code plugin, the next three are
-# the mirror machinery itself, which by definition is not part of what it
-# mirrors (a scaffolded repo has no payload, so it needs none of them), and the
-# last tests this repo's scripts, both copies, from the root alone. Every
-# entry is checked to exist below, so this list cannot rot into a set of
-# exemptions for files nobody has — which is the way such a list fails.
+# Root files that are deliberately NOT mirrored, one per line, because they
+# cannot be: the first two describe this repo rather than the scaffold, the third
+# publishes this repo's skill as a Claude Code plugin, the next four are the
+# mirror machinery itself — the sync, this check, its fixture corpus and the
+# workflow that runs them — which by definition is not part of what it mirrors
+# (a scaffolded repo has no payload, so it needs none of them), and the last
+# tests this repo's scripts, both copies, from the root alone. Every entry is
+# checked to exist below, so this list cannot rot into a set of exemptions for
+# files nobody has — which is the way such a list fails.
+#
+# An entry is the path exactly as `git ls-files` prints it: from the repository
+# root, with no leading `./` or `/`, no trailing `/`, no empty, `.` or `..`
+# component, no whitespace around it and no glob character. A space INSIDE a
+# name is fine. An entry in any other form is refused by name (exit 2) before
+# anything is compared, because it would otherwise match nothing and be reported
+# as the wrong problem: `./README.md` used to report README.md as an ORPHAN and
+# tell the reader to list a file that was listed. The cost: a root-only file
+# whose real name starts or ends with whitespace, or holds `*`, `?` or `[`,
+# cannot be listed. Git allows such a name; this repository has no use for one.
 #
 # A legitimately new root-only file goes here, unless it belongs under one of
 # the directories listed after it. That is the maintenance cost of the orphan
@@ -67,11 +84,15 @@ ROOT_ONLY='README.md
 .claude-plugin/marketplace.json
 scripts/sync-from-skill.sh
 scripts/check-mirror.sh
+scripts/check-mirror-test.sh
 .github/workflows/check-mirror.yml
 scripts/signal-test.sh'
 
-# Root DIRECTORIES that are deliberately not mirrored, one per line, with no
-# trailing slash. Everything tracked beneath one is exempt, so a file added
+# Root DIRECTORIES that are deliberately not mirrored, one per line, written as
+# the entries above are — with no trailing slash, and the rest of that rule. A
+# malformed entry here used to be reported as a STALE EXEMPTION, telling the
+# reader to drop an entry whose directory did hold files; it is refused by name
+# instead. Everything tracked beneath one is exempt, so a file added
 # there needs no entry of its own — which is the point, and also the risk: a
 # directory entry exempts files nobody has listed. So this list is for a tree
 # that is root-only as a whole and cannot live in the scaffold, not a
@@ -83,7 +104,7 @@ scripts/signal-test.sh'
 #                    created from the template, and the root's generated
 #                    docs/specs/index.yaml would differ from the payload's.
 #
-# Three things keep an entry honest. The match is a path prefix ending at the
+# Three things keep a well-formed entry honest. The match is a path prefix ending at the
 # slash, so `template-specs` exempts neither a sibling directory
 # `template-specs-old/` nor a file `template-specs.md`. An entry must hold at
 # least one tracked file at the root, for the same reason a ROOT_ONLY entry
@@ -93,6 +114,42 @@ scripts/signal-test.sh'
 # walk has been told not to look at. The last two are checked below, and each
 # failure counts as drift.
 ROOT_ONLY_DIRS='template-specs'
+
+# --- both lists must be written the way git prints a path -------------------
+# First, before anything reads the lists and before anything is asked of the
+# repo: this is the script's own configuration, and checking it needs nothing
+# but the script. Every defect of every entry in both lists is reported before
+# the exit, so one run names everything there is to fix. Each form refused is
+# either one `git ls-files` never prints (a leading `/`, a trailing `/`, an
+# empty component, a `.` or `..` component) or one that says the author expected
+# something this script does not do: it neither trims an entry nor expands a
+# glob, so whitespace around an entry and a `*`, `?` or `[` in it would be
+# compared as literal characters. A blank line is none of these forms, so it
+# passes here and is skipped where the lists are read, as it always was.
+tab=$(printf '\t')
+bad_entry() {  # <list> <entry> <what is wrong with it, and the repair>
+  echo "error: $1 entry '$2' $3" >&2
+  found=1
+}
+malformed_entries() {  # <list> — its entries on stdin; status 1 if any is malformed
+  found=0
+  while IFS= read -r entry; do
+    case "$entry" in " "*|"$tab"*|*" "|*"$tab") bad_entry "$1" "$entry" "has leading or trailing whitespace — an entry is compared exactly as written, so remove it" ;; esac
+    case "$entry" in /*) bad_entry "$1" "$entry" "starts with '/' — write the path from the repository root, with no leading slash" ;; esac
+    case "$entry" in */) bad_entry "$1" "$entry" "ends with '/' — write it with no trailing slash" ;; esac
+    case "$entry" in *//*) bad_entry "$1" "$entry" "has an empty path component ('//') — write a single slash" ;; esac
+    case "/$entry/" in */./*|*/../*) bad_entry "$1" "$entry" "has a '.' or '..' path component — write the path from the repository root without one (no leading './')" ;; esac
+    case "$entry" in *\**|*\?*|*\[*) bad_entry "$1" "$entry" "contains a glob character ('*', '?' or '[') — an entry is matched literally, never expanded" ;; esac
+  done
+  return "$found"
+}
+malformed=0
+printf '%s\n' "$ROOT_ONLY" | malformed_entries ROOT_ONLY || malformed=1
+printf '%s\n' "$ROOT_ONLY_DIRS" | malformed_entries ROOT_ONLY_DIRS || malformed=1
+if [ "$malformed" -ne 0 ]; then
+  echo "error: ROOT_ONLY or ROOT_ONLY_DIRS holds a malformed entry, named above — nothing was compared. Write each entry in this script exactly as 'git ls-files' prints the path." >&2
+  exit 2
+fi
 
 command -v git >/dev/null 2>&1 || {
   echo "error: git is required to enumerate the repo's files" >&2
@@ -116,7 +173,11 @@ if [ -n "$symlinks" ]; then
   exit 2
 fi
 
-tmp=$(mktemp -d) || exit 2
+# The template names TMPDIR itself, because a bare `mktemp -d` does not honour it everywhere:
+# macOS puts the directory in the per-user temp dir whatever TMPDIR says. With the bare form the
+# two tests that hand this script an empty TMPDIR and look for leftovers (signal-test.sh and
+# check-mirror-test.sh) saw nothing on macOS whether the cleanup below ran or not.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/check-mirror.XXXXXX") || exit 2
 # A signal EXITS, and the EXIT trap then cleans up. A handler that only removed $tmp let the shell
 # resume after it with the file lists gone, ending in "No such file" errors rather than a verdict.
 # HUP and PIPE are trapped too, because dash runs no EXIT trap when a signal kills it.
