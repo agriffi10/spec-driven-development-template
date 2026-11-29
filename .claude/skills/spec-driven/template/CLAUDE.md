@@ -54,6 +54,7 @@ expectations. Keep to what an implementer must not violate.]
 # indexes:    sh scripts/gen-index.sh   (after any frontmatter change; never edit an index by hand)
 # docs-lint tests: sh scripts/docs-lint-test.sh
 # pr-queue tests: sh scripts/pr-queue-test.sh; sh scripts/pr-queue/install-test.sh
+# push gate: sh scripts/hooks/install.sh (a person, once per clone); tests: sh scripts/hooks-test.sh
 ```
 
 ## Specs

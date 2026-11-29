@@ -1,0 +1,165 @@
+#!/bin/sh
+# pre-push-gate — refuses a push whose commit fails docs-lint. Run by the `pre-push` wrapper that
+# `sh scripts/hooks/install.sh` (or `sh scripts/pr-queue/install.sh`) writes into the hooks
+# directory; the wrapper runs THIS copy, the one in the worktree the push is made from, so the gate
+# is versioned with the branch and a tree that does not carry it runs none.
+#
+# Why this exists. docs-lint is a local gate that nothing in CI runs, on purpose: a failure lands on
+# the person who caused it rather than on a shared branch. A gate that runs only when a session
+# remembers to run it is the kind of rule that rots, so this makes it mechanical in every clone
+# where a person installed it, for a person at a terminal and for any agent harness alike.
+#
+# WHAT IT JUDGES: the commit being pushed, never the working tree. Each commit is exported into a
+# directory under TMPDIR and that commit's own scripts/docs-lint.sh runs there, so an uncommitted
+# fix does not count, an uncommitted breakage does not refuse, and `git push origin other-branch`
+# is judged by other-branch. The export holds every tracked file as git checks it out: a temporary
+# index read from the commit, then checked out with the export directory as the work tree. That
+# spelling is deliberate. `git archive` drops `export-ignore` paths (a failing file could hide
+# there) and rewrites `export-subst` ones; `checkout-index --prefix` from the pushing worktree takes
+# that worktree's attributes, an uncommitted .gitattributes edit included; and `read-tree -u` into
+# the export applies the pushing repository's sparse patterns and drops files.
+#
+# WHAT IT LEAVES ALONE, in silence, because none of it is its business: a ref that is not under
+# refs/heads/ (a tag, a note); a deletion, which has no commit; a commit that carries no
+# scripts/docs-lint.sh, which belongs to a branch that predates the gate; and a push with no ref.
+#
+# WHAT IT REFUSES, each with its own text, because a check that could not run is never read as one
+# that passed: the linter exiting 1; the linter exiting with any other status (its "could not run"
+# exit, or death by a signal); and a commit that could not be read or exported. "Carries no linter"
+# is decided in two halves on purpose: asking for the file alone answers the same way for a commit
+# without it, for a deletion's all-zero object and for an object nobody has.
+#
+# THE OVERRIDE is DOCS_LINT_BYPASS=1, exactly that value, and it says so in one line. It skips this
+# check and nothing else; PR_QUEUE_BYPASS=1 is the queue's own. `git push --no-verify` is not an
+# override: git then runs no pre-push hook at all, this one included, and nothing is printed.
+#
+# THE TWO TRAP LINES come first, before the override is read, before standard input is read and
+# before any scratch exists: a signal EXITS 1 and the EXIT trap removes the scratch.
+# `scripts/signal-test.sh` (template repo only) holds this file to that shape.
+#
+#   scripts/hooks/pre-push-gate <remote name> <remote url>
+#   stdin   "<local ref> <local sha> <remote ref> <remote sha>" lines, as git gives a pre-push hook
+#   env     DOCS_LINT_BYPASS=1 skips the check; TMPDIR is honoured for the exported tree
+#   stdout  nothing, ever
+#   stderr  nothing when the push may proceed without the override
+#   exit    0 the push may proceed, 1 the push is refused or the gate was stopped by a signal
+#
+# Every check below has exactly ONE site, so defeating it turns a case in scripts/hooks-test.sh red
+# rather than being caught by a second guard that prints the same words. The gate passes git no
+# `-c` or `-C` option, and calls no git subcommand whose job is to contact a remote. POSIX sh.
+
+set -u
+SCRATCH=""
+trap '[ -z "$SCRATCH" ] || rm -rf "$SCRATCH"' EXIT
+trap 'exit 1' HUP INT PIPE TERM
+
+if [ "${DOCS_LINT_BYPASS:-}" = "1" ]; then
+  echo "pre-push: DOCS_LINT_BYPASS=1 — docs-lint check skipped" >&2
+  exit 0
+fi
+
+LINTER='scripts/docs-lint.sh'
+NL='
+'
+
+# The pushed refs. `pairs` holds one "<sha> <branch>" line per ref that is ours to judge, and
+# `shas` one line per DISTINCT commit, in the order git named them. Keyed on the REMOTE ref,
+# because that is the ref that decides what appears on the remote. A last line with no newline
+# is still read: `read` returns non-zero on it after filling the variables, and skipping it would
+# let that ref through unjudged.
+pairs=""; shas=""
+while read -r lref lsha rref _rsha || [ -n "${lref:-}" ]; do
+  [ -n "$rref" ] || continue
+  case "$rref" in refs/heads/*) branch="${rref#refs/heads/}" ;; *) continue ;; esac
+  [ "$lref" = "(delete)" ] && continue
+  pairs="$pairs$lsha $branch$NL"
+  case "$NL$shas" in *"$NL$lsha$NL"*) ;; *) shas="$shas$lsha$NL" ;; esac
+done
+
+# branches_of <sha> — "a, b": every pushed branch that carries the commit.
+branches_of() {
+  printf '%s' "$pairs" | awk -v s="$1" '$1 == s { printf "%s%s", sep, $2; sep = ", " }'
+}
+
+# refuse <headline> <ref label> <sha> <short> <what was printed> <closing lines> — one block on
+# standard error, and the push is refused.
+refuse() {
+  {
+    printf '\n  PUSH REFUSED — %s\n\n' "$1"
+    printf '  %s ref(s): %s at %s\n\n' "$2" "$(branches_of "$3")" "$4"
+    printf '%s\n' "$5" | sed 's/^/    /'
+    printf '\n%s\n' "$6"
+    printf '  Emergency override: DOCS_LINT_BYPASS=1 git push ...\n\n'
+  } >&2
+  refused=1
+}
+FAILED='docs-lint failed on the commit being pushed.'
+UNEXPORTED='the commit being pushed could not be exported for linting.'
+NOT_COMMITTED="  docs-lint ran on the tracked files of that commit, not on your working tree, so a fix that$NL  is not committed does not count: commit it, then push again."
+NOT_EVIDENCE='  A check that could not run is not evidence that it passed.'
+
+# export_commit <sha> <dir> <index file> — every tracked file of the commit, as git checks it out.
+# A temporary index, so nothing in the repository moves: read through the pushing worktree's own
+# index, the export would overwrite the user's staged changes with the pushed commit. It is set
+# ONCE, for the whole subshell, so it has one site to defeat. And the export directory as the
+# work tree, so the attributes that shape the bytes are the COMMIT's and not the pushing worktree's.
+export_commit() (
+  GIT_INDEX_FILE="$3"; export GIT_INDEX_FILE
+  mkdir "$2" &&
+  git read-tree "$1" &&
+  GIT_WORK_TREE="$2" git checkout-index -a
+)
+
+refused=0; n=0; tree=""
+while IFS= read -r sha <&3; do
+  [ -n "$sha" ] || continue
+  n=$((n + 1))
+  # Readable as a commit? Decided on its own, before the linter is asked for: the command that
+  # asks for the file answers the same way for a commit without it and for an object nobody has.
+  if ! err="$(git cat-file -e "$sha^{commit}" 2>&1)"; then
+    refuse "$UNEXPORTED" Unchecked "$sha" "$(printf '%.7s' "$sha")" "${err:-git could not read that object as a commit}" "$NOT_EVIDENCE"
+    continue
+  fi
+  short="$(git rev-parse --short "$sha")"
+  # A commit that carries no linter belongs to a branch that predates the gate.
+  git cat-file -e "$sha:$LINTER" 2>/dev/null || continue
+
+  # Export it under TMPDIR, by name: `mktemp -d` with no template makes a directory somewhere
+  # else when TMPDIR is unusable, and the check would then run where nobody looked. A path that
+  # already exists is a refusal, never a directory adopted and later removed. A relative TMPDIR
+  # is made absolute first: git resolves a relative index path after moving into the export's
+  # work tree, so the export would hold nothing and the linter would be blamed for it.
+  export_rc=1; err=""
+  if [ -z "$SCRATCH" ]; then
+    base="${TMPDIR:-/tmp}"
+    case "$base" in /*) ;; *) base="$PWD/$base" ;; esac
+    d="$base/pre-push-gate.$$"
+    err="$( (umask 077; mkdir "$d" && mkdir "$d/tmp") 2>&1)" && SCRATCH="$d"
+  fi
+  if [ -n "$SCRATCH" ]; then
+    tree="$SCRATCH/tree.$n"
+    err="$(export_commit "$sha" "$tree" "$SCRATCH/index.$n" 2>&1)"; export_rc=$?
+  fi
+  if [ "$export_rc" -ne 0 ]; then
+    refuse "$UNEXPORTED" Unchecked "$sha" "$short" "$err" "$NOT_EVIDENCE"
+    continue
+  fi
+
+  # The commit's own linter, over the commit's own files. git gives a hook GIT_DIR, and a linter
+  # that ever called git from the exported tree would be asking the real repository. Its TMPDIR
+  # is inside this gate's scratch, so whatever it leaks is removed with the rest.
+  ( cd "$tree" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX &&
+    TMPDIR="$SCRATCH/tmp" sh "$LINTER" ) > "$SCRATCH/out.$n" 2>&1 < /dev/null
+  status=$?
+  case "$status" in
+    0) ;;
+    1) refuse "$FAILED" Refused "$sha" "$short" "$(cat "$SCRATCH/out.$n")" "$NOT_COMMITTED" ;;
+    *) refuse "docs-lint could not run on the commit being pushed (it exited $status)." Unchecked "$sha" "$short" "$(cat "$SCRATCH/out.$n")" "$NOT_EVIDENCE" ;;
+  esac
+  rm -rf "$tree" "$SCRATCH/index.$n"
+done 3<<SHAS
+$shas
+SHAS
+
+[ "$refused" -eq 0 ] || exit 1
+exit 0

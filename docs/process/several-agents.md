@@ -12,7 +12,8 @@ whole idea, and the invariant is **one PR open at a time, taken in the order age
 - **The queue lives outside every worktree and outside the repo.** A lock inside a worktree is
   invisible to peers; a lock inside the repo is a file that itself conflicts. `scripts/pr-queue/`
   holds the implementation; `install.sh` copies it to a shared directory under `$HOME` and points a
-  `pre-push` wrapper at it. **Do not hand-roll the shell** — these checks are easy to get subtly
+  `pre-push` wrapper at it, and the same wrapper runs the docs-lint gate
+  (`scripts/hooks/pre-push-gate`) first. **Do not hand-roll the shell** — these checks are easy to get subtly
   wrong in a way that fails *open*, which is the one failure mode that matters.
 - **Four commands, and the polling one is `turn`:** `ticket` gets in line, `turn` exits 0 when it is
   your turn *and* the remote is clear, `acquire` takes the lock, `release` drops it — on **every**

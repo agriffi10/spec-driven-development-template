@@ -431,8 +431,32 @@ entries of its own, so the `hooks` block is merged into it rather than copied ov
 - [ ] `.claude/skills/spec-driven/SKILL.md`, upgrading: the paragraph beginning
       `**Updating a repo scaffolded before the pre-push gate**` says to merge the `hooks` block into
       `.claude/settings.json` by hand, to make `scripts/hooks/session-start.sh` executable, and that
-      `CASES_MIN` in `scripts/docs-lint-test.sh` is re-derived; and its command resolves this spec's
-      commit or commits as well.
+      `CASES_MIN` in `scripts/docs-lint-test.sh` is re-derived; and it gives a second command, beside
+      the one SPEC-001 FR-006 put there, that resolves this spec's commit, to apply after SPEC-001's.
+      The lookup that paragraph already carries cannot do it, because it is keyed on the paragraph's
+      opening phrase, which SPEC-001's commit introduces and this change leaves in place. The second
+      command is a `git log -S` lookup on the phrase `scripts/hooks/session-start.sh`, limited to the
+      path `.claude/skills/spec-driven/SKILL.md`. This change is what introduces that phrase to that
+      file: run from commit `00b0c60`, the lookup limited to that path prints nothing and the file
+      does not contain the phrase, and the build asserts both again at the commit it branches from,
+      which is what shows SPEC-001's change did not introduce it first. The path limit is part of
+      the criterion, because this spec's own file has carried the phrase since commit `00b0c60`:
+      `git log --oneline -S'scripts/hooks/session-start.sh' 00b0c60` prints one line, for
+      `00b0c60`. This criterion settles before the push: it is about what the paragraph carries, not
+      about what its command resolves to.
+- [ ] Owed to the merge, and settled on `main`. That the second command resolves to the one commit
+      carrying this change cannot settle before the push, because that commit does not exist until
+      the pull request has merged, so this criterion is recorded as owed
+      (`docs/process/session-rhythm.md`). That rule holds a merge on a criterion that a green CI run
+      on the branch settles. This criterion can settle only on `main`, after the merge, so it holds
+      the spec's completion and not the merge. The pull request's body lists it under Owed with
+      exactly that note, so that the template's line `every Owed item above is settled` is not read
+      as covering it. Its premise is that pull requests in this repository are squash-merged, so that the whole of this
+      change reaches `main` as one commit. Once the pull request has merged, the second command,
+      run against `origin/main` in an up-to-date clone of this repository, prints the object name of
+      one commit, and `git show --name-only` of that commit lists `scripts/hooks/session-start.sh`
+      and `.claude/skills/spec-driven/SKILL.md`. The spec is not set `Completed` until this is
+      settled.
 - [ ] `scripts/sync-from-skill.sh` makes `scripts/hooks/session-start.sh` executable, and the file has
       its executable bit set in the payload and at the root.
 - [ ] The payload's `CLAUDE.md`, `docs/process/INDEX.md` and `docs/process/session-rhythm.md` are

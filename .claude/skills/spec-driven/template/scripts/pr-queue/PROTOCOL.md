@@ -85,7 +85,8 @@ could not be read is refused rather than waved through — consent fails open, e
 A remote that has branches but not the trunk named in `main-branch` is the same case: that is a
 queue pointed at a trunk which does not exist, and reading it as "empty repo, nothing to be behind"
 would disable the check for the whole repository without saying so.
-`PR_QUEUE_BYPASS=1` overrides both refusals. The corpus for those checks is
+`PR_QUEUE_BYPASS=1` overrides both of the queue's refusals. It does not skip the docs-lint gate the
+same wrapper runs, which has its own override, `DOCS_LINT_BYPASS=1`. The corpus for those checks is
 `scripts/pr-queue-test.sh` in the repo, which drives real pushes and asserts each refusal's text,
 then breaks each check in a copy of the hook and asserts its cases go red.
 
@@ -160,10 +161,20 @@ the common git dir, so this hook fires for **every** session on the checkout —
 never agreed to the queue and have never heard of it — and blocking those would be a worse failure
 than the one it prevents. The deleted-queue case is carried by the wrapper in `.git/hooks`, not by
 the hook: the hook lives *inside* the queue directory, so a deleted queue deletes it too, and the
-wrapper's `exec`-if-present is what lets the push through. It **fails closed** on evidence: a remote
-it could not read, a trunk the remote does not have, and a pattern grep cannot compile are each a
-refusal of their own, never "nothing to refuse". `PR_QUEUE_BYPASS=1 git push …` overrides everything;
-if you need that, say so in your report.
+wrapper's test that the hook is still there (`[ -x "$Q/pre-push" ]`) is what lets the push through.
+It **fails closed** on evidence: a remote it could not read, a trunk the remote does not have, and a
+pattern grep cannot compile are each a refusal of their own, never "nothing to refuse".
+`PR_QUEUE_BYPASS=1 git push …` skips the queue's check and nothing else; if you need that, say so in
+your report.
+
+**The same wrapper runs the docs-lint gate first.** The `pre-push` wrapper `install.sh` writes runs
+`scripts/hooks/pre-push-gate` from the worktree a push is made from, when that tree has one, and
+then this queue's hook, each given the whole list of pushed refs. A push either of them refuses is
+refused, and one attempt shows both reasons. The gate has its own override, `DOCS_LINT_BYPASS=1`,
+separate from `PR_QUEUE_BYPASS=1`: each skips its own check and nothing else. `scripts/hooks/install.sh`
+writes the same wrapper in a clone without a queue, so either installer can run first and neither
+loses the other's half. A `pre-push` hook of your own is left alone by both; each prints a block to
+paste into it, which does the same two things.
 
 **If the refusal names a lock you believe is yours**, read the branch on the holder line. A lock
 acquired from the wrong directory records the wrong branch and then authorises nothing; re-running
