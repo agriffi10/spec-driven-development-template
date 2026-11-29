@@ -507,17 +507,28 @@ if run gate-signals; then
   finish
 fi
 
-# A gate run changes nothing in the repository: not the status, not a branch or tag, not the
-# worktrees, after an allowed push and after a refused one.
+# A gate run changes nothing in the repository: not the status, not the index, not a branch or tag,
+# not the worktrees, after an allowed push and after a refused one. Every commit is made FIRST, and
+# only then the staged, unstaged and untracked state, because the commit helpers run `git add -A`
+# and would sweep that state into a commit before it is ever looked at. Each push carries HEAD and
+# a branch that is not checked out, since an export through the real index would overwrite the
+# staged change with the pushed commit and put the other branch's files in the index.
 if run gate-changes-nothing; then
   begin gate-changes-nothing; new_repo; place_hook
   g worktree add -q "$D/linked" -b side
-  echo scratch > "$D/repo/untracked.txt"; echo edit >> "$D/repo/scripts/docs-lint.sh"
-  state() { g status --porcelain; g for-each-ref refs/heads refs/tags; g worktree list; }
-  commit_good; state > "$D/s1"; try_push "$D/repo" origin main; silent; state > "$D/s2"
-  cmp -s "$D/s1" "$D/s2" || note_fail "the allowed push changed the repository"
-  commit_bad;  state > "$D/s3"; try_push "$D/repo" origin main; refused; has "$REFUSED"; state > "$D/s4"
-  cmp -s "$D/s3" "$D/s4" || note_fail "the refused push changed the repository"
+  g checkout -q -b other-good; commit_good other; g checkout -q main
+  g checkout -q -b other-bad;  commit_bad other;  g checkout -q main
+  echo staged > "$D/repo/staged.txt"; echo kept > "$D/repo/unstaged.txt"; g add staged.txt unstaged.txt; g commit -qm "two tracked files"
+  echo "a staged edit" >> "$D/repo/staged.txt"; g add staged.txt
+  echo "an unstaged edit" >> "$D/repo/unstaged.txt"; echo scratch > "$D/repo/untracked.txt"
+  state() { g status --porcelain; g ls-files -s; g for-each-ref refs/heads refs/tags; g worktree list; }
+  state > "$D/s1"
+  case "$(g status --porcelain)" in *"M  staged.txt"*" M unstaged.txt"*"?? untracked.txt"*) ;;
+    *) note_fail "precondition: the staged, unstaged and untracked state is not in place" ;; esac
+  try_push "$D/repo" origin HEAD other-good; silent; state > "$D/s2"
+  same_file "$D/s1" "$D/s2" "the allowed push changed the repository"
+  try_push "$D/repo" origin HEAD:refs/heads/head-copy other-bad; refused; has "$REFUSED"; ref_line_has other-bad; state > "$D/s3"
+  same_file "$D/s1" "$D/s3" "the refused push changed the repository"
   finish
 fi
 
@@ -827,6 +838,18 @@ if run install-absolute-hookspath; then
   finish
 fi
 
+# A core.hooksPath written with ~ is the home directory, as git reads it, not a relative path. The
+# case gives the installer and the push an empty HOME of its own, so the corpus's HOME stays empty.
+if run install-tilde-hookspath; then
+  begin install-tilde-hookspath; new_repo; mkdir -p "$D/home"
+  g config core.hooksPath '~/ghooks'
+  set +e; out="$(cd "$D/repo" && HOME="$D/home" sh "$SRC/hooks/install.sh" 2>&1)"; rc=$?; set -e
+  exit_is 0; has "  hook:   $D/home/ghooks/pre-push"; lacks "relative"
+  [ -x "$D/home/ghooks/pre-push" ] || note_fail "no wrapper under the home directory's ghooks"
+  commit_bad; try_push_env "$D/repo" HOME="$D/home" origin main; refused; has "$REFUSED"
+  finish
+fi
+
 # An unwritable hooks directory is exit 1 and says so; nothing is created or changed. Skipped as
 # root, who can write anywhere.
 if run install-unwritable; then
@@ -1125,7 +1148,7 @@ echo "hooks-test: $pass passed, $fail failed."
 # the run. Every unfiltered run is held to it; a filtered run only with HOOKS_TEST_FLOOR=1, which
 # is how the floor's own probe below shows it fires. When cases are added, re-derive it to two
 # below the new count rather than leaving it to go stale under a growing corpus.
-CASES_MIN=66
+CASES_MIN=67
 if { [ -z "$FILTER" ] || [ -n "${HOOKS_TEST_FLOOR:-}" ]; } && [ "$((pass + fail))" -lt "$CASES_MIN" ]; then
   echo "hooks-test: only $((pass + fail)) case(s) ran, against a floor of $CASES_MIN. The corpus has shrunk"
   echo "or gone missing; if cases were removed on purpose, lower CASES_MIN in the same change."
@@ -1242,9 +1265,10 @@ plant lint-exit-other   logic $G 's#^    \*) refuse "docs-lint could not run#   
 plant unreadable-commit logic $G 's#if ! err="\$(git cat-file -e "\$sha^{commit}" 2>&1)"; then#if false; then#'       gate-unknown-object gate-not-a-commit
 plant unexported        logic $G 's#if \[ "\$export_rc" -ne 0 \]; then#if false; then#'                              gate-export-refused
 plant lint-the-commit   logic $G 's#( cd "\$tree" && unset#( cd . \&\& unset#'                                       gate-dirty-tree-clean-commit gate-clean-tree-failing-commit
-plant pushed-sha        logic $G 's#GIT_INDEX_FILE="\$3" git read-tree "\$1" &&#GIT_INDEX_FILE="$3" git read-tree HEAD \&\&#' gate-branch-not-checked-out
-plant export-attrs      logic $G 's#GIT_INDEX_FILE="\$3" GIT_WORK_TREE="\$2" git checkout-index -a$#GIT_INDEX_FILE="$3" git checkout-index -a --prefix="$2/"#' gate-attrs-from-commit
-plant export-sparse     logic $G 's#^  GIT_INDEX_FILE="\$3" git read-tree "\$1" &&$#  GIT_INDEX_FILE="$3" GIT_WORK_TREE="$2" git read-tree --reset -u "$1" \&\&#' gate-sparse-complete
+plant pushed-sha        logic $G 's#^  git read-tree "\$1" &&$#  git read-tree HEAD \&\&#'                                 gate-branch-not-checked-out
+plant export-attrs      logic $G 's#^  GIT_WORK_TREE="\$2" git checkout-index -a$#  git checkout-index -a --prefix="$2/"#'     gate-attrs-from-commit
+plant export-sparse     logic $G 's#^  git read-tree "\$1" &&$#  GIT_WORK_TREE="$2" git read-tree --reset -u "$1" \&\&#'      gate-sparse-complete
+plant export-own-index  logic $G 's#^  GIT_INDEX_FILE="\$3"; export GIT_INDEX_FILE$#  :#'                                  gate-changes-nothing
 plant lint-once         logic $G 's#case "\$NL\$shas" in \*"\$NL\$lsha\$NL"\*) ;;#case "$NL$shas" in never) ;;#'    gate-two-refs-one-commit
 plant every-branch      logic $G 's#printf "%s%s", sep, \$2; sep = ", "#printf "%s", $2#'                            gate-two-refs-one-commit
 plant unterminated-line logic $G 's#^while read -r lref lsha rref _rsha || \[ -n "\${lref:-}" \]; do$#while read -r lref lsha rref _rsha; do#' gate-unterminated-line

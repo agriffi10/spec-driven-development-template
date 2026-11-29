@@ -213,8 +213,10 @@ fi
 # linked worktree — the agent sessions this queue exists for — pushes unenforced, while the summary
 # reports a hook installed. That is the configuration husky and lefthook write, and it was measured
 # on a linked worktree: push accepted, no output from the hook at all. The remedy is an absolute
-# path, which every worktree resolves to the same file.
-HOOKS_CFG="$(git -C "$REPO" config --get core.hooksPath || true)"
+# path, which every worktree resolves to the same file. The value is read as a PATH, the way git
+# itself reads this key, so `~/hooks` is expanded to the home directory rather than refused as
+# relative with a remedy under the checkout that does not exist. (`--type` needs git 2.18 or later.)
+HOOKS_CFG="$(git -C "$REPO" config --type=path --get core.hooksPath || true)"
 hooks_relative=0
 if [ -n "$HOOKS_CFG" ]; then
   HOOKS="$HOOKS_CFG"

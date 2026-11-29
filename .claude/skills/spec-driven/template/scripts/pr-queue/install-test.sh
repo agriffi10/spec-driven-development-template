@@ -14,7 +14,8 @@
 # by scripts/hooks/install.sh with no queue being upgraded, and a hook of the user's own: left
 # alone with the block to paste printed, left alone when the line this installer used to advise
 # (which ends in the marker) was added to it by hand, and, when it already carries the block,
-# called current only if the block names this queue and told to replace it whole otherwise.
+# called current only if the block names this queue and told to replace it whole otherwise. A
+# core.hooksPath written with ~ is read as git reads it, as the home directory, not as relative.
 #
 # Each case asserts the specific TEXT, not only the exit code: the pattern states differ mostly in
 # what they say, and several of them exit 0.
@@ -269,6 +270,19 @@ check relhooks-queue-built "$([ -x "$WORK/q-relhooks/pre-push" ]; echo $?)" "the
 git -C "$d" config core.hooksPath "$d/.githooks"
 run relhooks-absolute "$d" "$WORK/q-relhooks" 0 @none -- ".githooks/pre-push -> "
 check relhooks-absolute-written "$([ -x "$d/.githooks/pre-push" ]; echo $?)" "no wrapper at the absolute hooks path"
+
+# 12d — a core.hooksPath written with ~ is the home directory, as git reads it: not refused as
+#       relative, and the wrapper lands under that home. HOME is an empty directory of this case's.
+d=$(scratch tildehooks spec/056-x)
+mkdir -p "$WORK/tilde-home"; th="$(cd "$WORK/tilde-home" && pwd)"
+git -C "$d" config core.hooksPath '~/ghooks'
+out=$(cd "$d" && HOME="$th" PR_QUEUE_DIR="$WORK/q-tildehooks" sh scripts/pr-queue/install.sh 2>&1) && rc=0 || rc=$?
+case "$out" in
+  *relative*) check tilde-hookspath 1 "a ~ hooks path was called relative (exit $rc)" ;;
+  *"$th/ghooks/pre-push -> "*) check tilde-hookspath "$rc" "exit $rc, wanted 0" ;;
+  *) check tilde-hookspath 1 "the hook: line does not name $th/ghooks/pre-push (exit $rc)" ;;
+esac
+check tilde-hookspath-written "$([ -x "$th/ghooks/pre-push" ]; echo $?)" "no wrapper under the home directory's ghooks"
 
 # 13 — an unwritable hooks directory is exit 3 with the queue installed, not exit 1 before the
 #      summary. Skipped as root, who can write anywhere.

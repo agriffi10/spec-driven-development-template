@@ -99,13 +99,16 @@ NOT_COMMITTED="  docs-lint ran on the tracked files of that commit, not on your 
 NOT_EVIDENCE='  A check that could not run is not evidence that it passed.'
 
 # export_commit <sha> <dir> <index file> — every tracked file of the commit, as git checks it out.
-# A temporary index, so nothing in the repository moves; and the export directory as the work
-# tree, so the attributes that shape the bytes are the COMMIT's and not the pushing worktree's.
-export_commit() {
+# A temporary index, so nothing in the repository moves: read through the pushing worktree's own
+# index, the export would overwrite the user's staged changes with the pushed commit. It is set
+# ONCE, for the whole subshell, so it has one site to defeat. And the export directory as the
+# work tree, so the attributes that shape the bytes are the COMMIT's and not the pushing worktree's.
+export_commit() (
+  GIT_INDEX_FILE="$3"; export GIT_INDEX_FILE
   mkdir "$2" &&
-  GIT_INDEX_FILE="$3" git read-tree "$1" &&
-  GIT_INDEX_FILE="$3" GIT_WORK_TREE="$2" git checkout-index -a
-}
+  git read-tree "$1" &&
+  GIT_WORK_TREE="$2" git checkout-index -a
+)
 
 refused=0; n=0; tree=""
 while IFS= read -r sha <&3; do

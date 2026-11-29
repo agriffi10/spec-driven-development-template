@@ -65,7 +65,10 @@ relative_hooks_path() {
   echo >&2
   exit 1
 }
-HOOKS_CFG="$(git -C "$REPO" config --get core.hooksPath || true)"
+# Read as a PATH, the way git itself reads this key: a value written `~/hooks` is expanded to the
+# home directory. Read raw it looks relative, and the refusal below would advise a path under the
+# checkout that does not exist. (`--type` needs git 2.18 or later.)
+HOOKS_CFG="$(git -C "$REPO" config --type=path --get core.hooksPath || true)"
 if [ -n "$HOOKS_CFG" ]; then
   case "$HOOKS_CFG" in
     /*) HOOKS="$HOOKS_CFG" ;;
