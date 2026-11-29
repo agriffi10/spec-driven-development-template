@@ -1,6 +1,7 @@
 #!/bin/sh
-# hooks-test.sh — the fixture corpus for scripts/hooks/pre-push-gate and the pre-push wrapper, and
-# its mutation sweep.
+# hooks-test.sh — the fixture corpus for scripts/hooks/pre-push-gate, the pre-push wrapper, and both
+# installers' handling of it (scripts/hooks/install.sh and scripts/pr-queue/install.sh), and its
+# mutation sweep.
 #
 # Why this exists. The gate is a GATE: few checks, each of which goes quiet invisibly. Running it
 # against a healthy push proves the push is healthy and proves nothing about whether any check
@@ -58,6 +59,10 @@ if ! sh -n "$SRC/hooks/pre-push-gate"; then
   echo "FAIL  scripts/hooks/pre-push-gate does not parse — a syntax error can exit 0 and look green."
   exit 1
 fi
+if ! sh -n "$SRC/hooks/install.sh"; then
+  echo "FAIL  scripts/hooks/install.sh does not parse — every case installs the wrapper with it."
+  exit 1
+fi
 
 # --- isolation ----------------------------------------------------------------------------------
 # The invoking checkout's hooks directory is located BEFORE the global configuration is shut out,
@@ -103,11 +108,98 @@ new_repo() {
   g push -q origin main
 }
 
-# place_hook — the hooks directory's pre-push. Until the installer exists, a one-line hook that
-# runs the gate of the worktree a push is made from.
+# place_hook — the hooks directory's pre-push, written by the gate installer from $SRC, so every
+# case that pushes goes through the wrapper a person would install. A failed install is the case's
+# failure, not the run's: under a mutant installer it is often the very thing a plant looks for.
 place_hook() {
-  printf '#!/bin/sh\nexec sh "$(git rev-parse --show-toplevel)/scripts/hooks/pre-push-gate" "$@"\n' > "$D/repo/.git/hooks/pre-push"
-  chmod +x "$D/repo/.git/hooks/pre-push"
+  set +e
+  iout="$(cd "$D/repo" && sh "$SRC/hooks/install.sh" 2>&1)"; irc=$?
+  set -e
+  [ "$irc" = 0 ] || note_fail "the gate installer exited $irc: $(printf '%s\n' "$iout" | head -1)"
+}
+
+# install_queue [dir] [queue] — the PR queue's installer from $SRC, always with PR_QUEUE_DIR set
+# (default $D/queue), so nothing is ever written under HOME. Output in $qout, status in $qrc.
+install_queue() {
+  set +e
+  qout="$(cd "${1:-$D/repo}" && PR_QUEUE_DIR="${2:-$D/queue}" sh "$SRC/pr-queue/install.sh" '.' 2>&1)"; qrc=$?
+  set -e
+}
+# run_installer <gate|queue> [queue] — either installer in $D/repo, captured as $out and $rc.
+run_installer() {
+  set +e
+  if [ "$1" = gate ]; then out="$(cd "$D/repo" && sh "$SRC/hooks/install.sh" 2>&1)"; rc=$?
+  else out="$(cd "$D/repo" && PR_QUEUE_DIR="${2:-$D/queue}" sh "$SRC/pr-queue/install.sh" '.' 2>&1)"; rc=$?; fi
+  set -e
+}
+# hold_lock <branch> — the lock as `queue.sh acquire` writes it, written directly so the corpus
+# needs no gh and no network.
+hold_lock() {
+  mkdir -p "$D/queue/lock"
+  printf 'spec SPEC-1\nbranch %s\nsince 2026-01-01T00:00:00Z\n' "$1" > "$D/queue/lock/holder"
+}
+# qdir — the queue directory as the queue installer records it (made absolute with cd and pwd).
+qdir() { mkdir -p "$D/queue"; ( cd "$D/queue" && pwd ); }
+HOOKF() { printf '%s' "$D/repo/.git/hooks/pre-push"; }
+# line_of <n> <file> — the file's nth line.
+line_of() { sed -n "${1}p" "$2"; }
+
+# The wrapper scripts/pr-queue/install.sh wrote at commit 08643d9, the one every existing clone
+# holds, line for line as that installer's heredoc writes it.
+wrapper_08643d9() {
+  printf '%s\n' '#!/bin/sh' \
+    '# PR_QUEUE_WRAPPER — written by scripts/pr-queue/install.sh. Execs the real hook from the queue' \
+    '# directory, so enforcement disappears with the queue rather than outliving it: delete the queue' \
+    '# and this becomes a no-op, which is where the missing-queue fail-open actually lives.' \
+    '#' \
+    '# The Q= line below is this file'"'"'s identity. A later install reads it to tell its own wrapper from' \
+    '# a foreign hook and from a wrapper belonging to a DIFFERENT queue. Keep it one line, first field.' \
+    '# SINGLE quotes: a path with a space would otherwise parse as an assignment plus a command, and the' \
+    '# wrapper would exit 0 — installing cleanly, saying so, and enforcing nothing. Double quotes would' \
+    '# still interpolate a $ in the path.'
+  printf "Q='%s'\n" "$1"
+  printf '%s\n' '[ -x "$Q/pre-push" ] && exec "$Q/pre-push" "$@"' 'exit 0'
+}
+# The two older generations: a bare Q= line, and a queue named only on the exec line.
+wrapper_bare_q() {
+  printf '%s\n' '#!/bin/sh' '# PR_QUEUE_WRAPPER — written by scripts/pr-queue/install.sh.'
+  printf 'Q=%s\n' "$1"
+  printf '%s\n' '[ -x "$Q/pre-push" ] && exec "$Q/pre-push" "$@"' 'exit 0'
+}
+wrapper_exec_line() {
+  printf '%s\n' '#!/bin/sh' '# PR_QUEUE_WRAPPER — written by scripts/pr-queue/install.sh.'
+  printf '[ -x "%s/pre-push" ] && exec "%s/pre-push" "$@"\n' "$1" "$1"
+  printf 'exit 0\n'
+}
+# A foreign hook of the user's own, and the same hook with the line the queue installer advised at
+# 08643d9 added by hand (it ends in the marker, which is what the identity rule must not be fooled by).
+foreign_hook() { printf '#!/bin/sh\necho "the user'"'"'s own hook ran" > /dev/null\nexit 0\n'; }
+foreign_hand_marked() {
+  printf '#!/bin/sh\necho "the user'"'"'s own hook ran" > /dev/null\n'
+  printf '[ -x "%s/pre-push" ] && exec "%s/pre-push" "$@"   # PR_QUEUE_WRAPPER\n' "$1" "$1"
+}
+
+# expected_block <queue> — the block for a hook of your own, as the spec gives it, with the queue on
+# its sdd_q= line. The corpus's own copy, so each installer's printed block is checked against it.
+expected_block() {
+  printf '%s\n' "# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---" \
+    'sdd_refs="$(cat)"' \
+    'sdd_rc=0' \
+    'sdd_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"' \
+    'if [ -n "$sdd_top" ] && [ -f "$sdd_top/scripts/hooks/pre-push-gate" ]; then' \
+    '  printf '"'%s\\n'"' "$sdd_refs" | sh "$sdd_top/scripts/hooks/pre-push-gate" "$@" || sdd_rc=1' \
+    'fi'
+  printf "sdd_q='%s'\n" "$1"
+  printf '%s\n' 'if [ -n "$sdd_q" ] && [ -x "$sdd_q/pre-push" ]; then' \
+    '  printf '"'%s\\n'"' "$sdd_refs" | "$sdd_q/pre-push" "$@" || sdd_rc=1' \
+    'fi' \
+    '[ "$sdd_rc" -eq 0 ] || exit 1' \
+    '# --- end of the pasted block; the pushed refs are in $sdd_refs ---'
+}
+# extract_block — from an installer's output on standard input, the lines from the block's first
+# line to its last.
+extract_block() {
+  sed -n "/^# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---\$/,/^# --- end of the pasted block; the pushed refs are in \\\$sdd_refs ---\$/p"
 }
 
 # stub <mode> [arg] — scripts/docs-lint.sh in the case's repo, standing in for the real linter.
@@ -157,6 +249,14 @@ try_push_env() {
   pdir="$1"; passign="$2"; shift 2
   set +e
   out="$(cd "$pdir" && env TMPDIR="$PT" "$passign" git push -q "$@" 2>&1)"; rc=$?
+  set -e
+}
+
+# try_git <dir> <git args...> — any git command from <dir>, with the case's TMPDIR, captured.
+try_git() {
+  pdir="$1"; shift
+  set +e
+  out="$(cd "$pdir" && env TMPDIR="$PT" git "$@" 2>&1)"; rc=$?
   set -e
 }
 
@@ -221,6 +321,20 @@ EXIT2='PUSH REFUSED — docs-lint could not run on the commit being pushed (it e
 UNEXPORTED='PUSH REFUSED — the commit being pushed could not be exported for linting.'
 OVERRIDE='Emergency override: DOCS_LINT_BYPASS=1 git push ...'
 BYPASSED='pre-push: DOCS_LINT_BYPASS=1 — docs-lint check skipped'
+LOCKED='PUSH REFUSED — you do not hold the PR queue lock.'
+BLOCK_TOP="# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---"
+CURRENT='The block in that hook is current.'
+REPLACE='The block in that hook must be replaced whole with the block printed below.'
+GATE_LINE="GATE='scripts/hooks/pre-push-gate'"
+# printed_block — the block an installer printed in $out.
+printed_block() { printf '%s\n' "$out" | extract_block; }
+# wrapper_lines <q> — the wrapper's third and fourth lines carry queue <q> and the GATE= line.
+wrapper_lines() {
+  [ "$(line_of 3 "$(HOOKF)")" = "Q='$1'" ] || note_fail "the wrapper's third line is not Q='$1': $(line_of 3 "$(HOOKF)")"
+  [ "$(line_of 4 "$(HOOKF)")" = "$GATE_LINE" ] || note_fail "the wrapper's fourth line is not the GATE= line"
+}
+# same_file <a> <b> <what> — byte-identical, or the case fails naming <what>.
+same_file() { cmp -s "$1" "$2" || note_fail "$3"; }
 
 # --- the gate: FR-001 -----------------------------------------------------------------------------
 
@@ -594,6 +708,393 @@ if run gate-refusals-stderr; then
   finish
 fi
 
+# --- the gate installer: FR-003 -------------------------------------------------------------------
+
+# A fresh clone: the wrapper is written, executable, and its contract lines are in place.
+if run install-fresh; then
+  begin install-fresh; new_repo
+  run_installer gate
+  exit_is 0; has "Pre-push gate installed."; has "  hook:   $(HOOKF)"
+  [ -x "$(HOOKF)" ] || note_fail "the wrapper is not executable"
+  case "$(line_of 2 "$(HOOKF)")" in "# PR_QUEUE_WRAPPER"*) ;; *) note_fail "the second line is not the marker line" ;; esac
+  wrapper_lines ''
+  finish
+fi
+
+# Installed, it enforces: a passing commit goes through in silence and a failing one is refused.
+if run install-enforces; then
+  begin install-enforces; new_repo; place_hook
+  commit_good; try_push "$D/repo" origin main; silent; reached main
+  commit_bad;  try_push "$D/repo" origin main; refused; has "$REFUSED"
+  finish
+fi
+
+if run install-idempotent; then
+  begin install-idempotent; new_repo; place_hook; cp "$(HOOKF)" "$D/first"
+  run_installer gate; exit_is 0
+  same_file "$D/first" "$(HOOKF)" "the second run changed the wrapper"
+  finish
+fi
+
+# A wrapper of ours that lost its executable bit is executable again: the write always happens.
+if run install-exec-bit; then
+  begin install-exec-bit; new_repo; place_hook; chmod -x "$(HOOKF)"
+  run_installer gate; exit_is 0
+  [ -x "$(HOOKF)" ] || note_fail "the wrapper is still not executable"
+  finish
+fi
+
+# Linked worktrees share the common git directory's hooks: installed from a linked worktree it
+# covers the main one, and installed from the main worktree it covers a linked one.
+if run install-linked-worktree; then
+  begin install-linked-worktree; new_repo
+  g worktree add -q "$D/linked" -b side
+  set +e; out="$(cd "$D/linked" && sh "$SRC/hooks/install.sh" 2>&1)"; rc=$?; set -e
+  exit_is 0; [ -f "$(HOOKF)" ] || note_fail "the common hooks directory has no pre-push"
+  commit_bad; try_push "$D/repo" origin main; refused; has "$REFUSED"
+  rm -f "$(HOOKF)"; place_hook
+  echo bad > "$D/linked/bad-linked.md"; git -C "$D/linked" add -A; git -C "$D/linked" commit -qm "bad linked"
+  try_push "$D/linked" origin side; refused; has "$REFUSED"; has "FAIL  bad-linked.md is present"
+  finish
+fi
+
+# The gate that runs is the pushing worktree's own copy: pushed with `git -C <linked>` from a
+# subdirectory of the main worktree, it is refused while the linked tree has the gate and allowed in
+# silence once that tree has none, though the main worktree still does.
+if run install-pushing-worktree; then
+  begin install-pushing-worktree; new_repo; place_hook
+  g worktree add -q "$D/linked" -b side
+  echo bad > "$D/linked/bad-linked.md"; git -C "$D/linked" add -A; git -C "$D/linked" commit -qm "bad linked"
+  try_git "$D/repo/scripts" -C "$D/linked" push -q origin side
+  refused; has "$REFUSED"
+  rm "$D/linked/scripts/hooks/pre-push-gate"
+  try_git "$D/repo/scripts" -C "$D/linked" push -q origin side
+  silent
+  finish
+fi
+
+if run install-path-with-space; then
+  begin install-path-with-space; D="$D/a dir"; mkdir -p "$D"; new_repo; place_hook
+  commit_bad; try_push "$D/repo" origin main; refused; has "$REFUSED"
+  finish
+fi
+
+# A foreign hook is left alone, byte for byte, and the installer prints the block to paste instead.
+if run install-foreign-plain; then
+  begin install-foreign-plain; new_repo; foreign_hook > "$(HOOKF)"; chmod +x "$(HOOKF)"; cp "$(HOOKF)" "$D/orig"
+  run_installer gate
+  exit_is 3; has "LEFT ALONE"; has "it is not ours"
+  [ "$(printed_block)" = "$(expected_block '')" ] || note_fail "the output does not carry the block"
+  same_file "$D/orig" "$(HOOKF)" "the foreign hook was changed"
+  finish
+fi
+
+# The marker anywhere but the second line does not make a hook ours (the defect D7 closes).
+if run install-foreign-hand-marked; then
+  begin install-foreign-hand-marked; new_repo; foreign_hand_marked "$(qdir)" > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  cp "$(HOOKF)" "$D/orig"
+  run_installer gate
+  exit_is 3; has "LEFT ALONE"
+  same_file "$D/orig" "$(HOOKF)" "the hand-marked foreign hook was changed"
+  finish
+fi
+
+# A relative core.hooksPath would fire in the main worktree only: refused, nothing written.
+if run install-relative-hookspath; then
+  begin install-relative-hookspath; new_repo; g config core.hooksPath .githooks
+  run_installer gate
+  exit_is 1; has "core.hooksPath is relative"; has "git config core.hooksPath \"$D/repo/.githooks\""
+  if [ -e "$D/repo/.githooks/pre-push" ] || [ -e "$(HOOKF)" ]; then note_fail "a wrapper was written"; fi
+  finish
+fi
+
+if run install-absolute-hookspath; then
+  begin install-absolute-hookspath; new_repo; g config core.hooksPath "$D/abs-hooks"; place_hook
+  [ -x "$D/abs-hooks/pre-push" ] || note_fail "no wrapper at the absolute hooks path"
+  commit_bad; try_push "$D/repo" origin main; refused; has "$REFUSED"
+  finish
+fi
+
+# An unwritable hooks directory is exit 1 and says so; nothing is created or changed. Skipped as
+# root, who can write anywhere.
+if run install-unwritable; then
+  begin install-unwritable; new_repo
+  if [ "$(id -u)" -eq 0 ]; then cnote="SKIPPED, running as root"
+  else
+    ls -A "$D/repo/.git/hooks" > "$D/before"
+    chmod 500 "$D/repo/.git/hooks"
+    run_installer gate
+    chmod 700 "$D/repo/.git/hooks"
+    exit_is 1; has "could not be written"
+    ls -A "$D/repo/.git/hooks" > "$D/after"
+    same_file "$D/before" "$D/after" "a file in the hooks directory was created or removed"
+  fi
+  finish
+fi
+
+# Outside a checkout. GIT_CEILING_DIRECTORIES is what makes this safe to run: without it, discovery
+# from a plain directory under TMPDIR would find any repository TMPDIR sits in, and write its hook.
+if run install-outside-checkout; then
+  begin install-outside-checkout; mkdir -p "$D/plain"
+  set +e; out="$(cd "$D/plain" && sh "$SRC/hooks/install.sh" 2>&1)"; rc=$?; set -e
+  exit_is 1; has "run this from inside the checkout"
+  [ -z "$(ls -A "$D/plain")" ] || note_fail "the plain directory is not empty"
+  if [ -n "$SNAP_HOOKS" ]; then
+    snapshot > "$D/snapshot"
+    same_file "$WORK/snapshot.before" "$D/snapshot" "the invoking checkout changed"
+  fi
+  finish
+fi
+
+if run install-usage; then
+  begin install-usage; new_repo
+  set +e; out="$(cd "$D/repo" && sh "$SRC/hooks/install.sh" now 2>&1)"; rc=$?; set -e
+  exit_is 2
+  printf '%s\n' "$out" | grep -q '^usage: sh scripts/hooks/install.sh' || note_fail "no line begins with the usage"
+  [ ! -e "$(HOOKF)" ] || note_fail "a hook was written"
+  finish
+fi
+
+# The write is a rename: a new inode, and the same file names in the hooks directory afterwards.
+if run install-rename; then
+  begin install-rename; new_repo; place_hook
+  echo "# a line the next install drops" >> "$(HOOKF)"
+  ino1="$(ls -i "$(HOOKF)" | awk '{ print $1 }')"; ls -A "$D/repo/.git/hooks" > "$D/before"
+  run_installer gate; exit_is 0
+  ino2="$(ls -i "$(HOOKF)" | awk '{ print $1 }')"; ls -A "$D/repo/.git/hooks" > "$D/after"
+  [ "$ino1" != "$ino2" ] || note_fail "the inode did not change, so the wrapper was rewritten in place"
+  same_file "$D/before" "$D/after" "the file names in the hooks directory changed"
+  finish
+fi
+
+# The installer sets no signal handler: the word is not in it at all, comments included, because
+# scripts/signal-test.sh lists any file whose text matches its discovery pattern.
+if run install-no-trap; then
+  begin install-no-trap
+  if grep -Eq '(^|[^A-Za-z_])trap([^A-Za-z_]|$)' "$SRC/hooks/install.sh"; then note_fail "the installer contains the word"; fi
+  finish
+fi
+
+# --- the one wrapper and the PR queue: FR-004 -----------------------------------------------------
+
+# The wrapper every existing clone holds, upgraded by the gate installer: the queue is kept, and
+# the queue's hook still refuses a session without the lock.
+if run compose-gate-over-queue-wrapper; then
+  begin compose-gate-over-queue-wrapper; new_repo; install_queue; QD="$(qdir)"
+  [ "$qrc" = 0 ] || note_fail "the queue installer exited $qrc"
+  wrapper_08643d9 "$QD" > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer gate
+  exit_is 0; has "  queue:  $QD"; wrapper_lines "$QD"
+  g checkout -q -b spec-1/x; commit_good; hold_lock spec-2/other
+  try_push "$D/repo" origin spec-1/x; refused; has "$LOCKED"
+  finish
+fi
+
+if run compose-gate-over-bare-q; then
+  begin compose-gate-over-bare-q; new_repo; QD="$(qdir)"
+  wrapper_bare_q "$QD" > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer gate; exit_is 0; wrapper_lines "$QD"
+  finish
+fi
+
+if run compose-gate-over-exec-line; then
+  begin compose-gate-over-exec-line; new_repo; QD="$(qdir)"
+  wrapper_exec_line "$QD" > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer gate; exit_is 0; wrapper_lines "$QD"
+  finish
+fi
+
+if run compose-queue-over-gate; then
+  begin compose-queue-over-gate; new_repo; place_hook
+  run_installer queue; exit_is 0; wrapper_lines "$(qdir)"
+  finish
+fi
+
+# Order does not matter: gate then queue, queue then gate, and the queue alone write one file, and
+# running either installer again leaves it as it is.
+if run compose-order; then
+  begin compose-order; new_repo
+  rm -f "$(HOOKF)"; place_hook; install_queue; cp "$(HOOKF)" "$D/gate-then-queue"
+  rm -f "$(HOOKF)"; install_queue; place_hook; cp "$(HOOKF)" "$D/queue-then-gate"
+  rm -f "$(HOOKF)"; install_queue; cp "$(HOOKF)" "$D/queue-alone"
+  [ "$qrc" = 0 ] || note_fail "the queue installer exited $qrc"
+  same_file "$D/gate-then-queue" "$D/queue-then-gate" "gate-then-queue and queue-then-gate differ"
+  same_file "$D/gate-then-queue" "$D/queue-alone" "the gate installer and the queue installer write different wrappers"
+  place_hook;    same_file "$D/queue-alone" "$(HOOKF)" "the gate installer run again changed the wrapper"
+  install_queue; same_file "$D/queue-alone" "$(HOOKF)" "the queue installer run again changed the wrapper"
+  finish
+fi
+
+# A wrapper naming a different queue: the queue installer still refuses it, and the gate installer
+# keeps the queue it names.
+if run compose-different-queue; then
+  begin compose-different-queue; new_repo; install_queue; QD="$(qdir)"; cp "$(HOOKF)" "$D/orig"
+  run_installer queue "$D/queue-b"
+  exit_is 3; has "DIFFERENT queue"; same_file "$D/orig" "$(HOOKF)" "the queue installer repointed the wrapper"
+  run_installer gate; exit_is 0; wrapper_lines "$QD"
+  finish
+fi
+
+# The defect D7 names, closed in the queue installer too.
+if run queue-foreign-hand-marked; then
+  begin queue-foreign-hand-marked; new_repo; QD="$(qdir)"
+  foreign_hand_marked "$QD" > "$(HOOKF)"; chmod +x "$(HOOKF)"; cp "$(HOOKF)" "$D/orig"
+  run_installer queue
+  exit_is 3; has "LEFT ALONE"; same_file "$D/orig" "$(HOOKF)" "the hand-marked foreign hook was replaced"
+  finish
+fi
+
+# Each installer prints the block verbatim but for the queue, compared line for line with the
+# corpus's own copy of the spec's text, and the two phrases that say where it goes.
+if run block-printed; then
+  begin block-printed; new_repo; foreign_hook > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer gate
+  [ "$(printed_block)" = "$(expected_block '')" ] || note_fail "the gate installer's block is not the spec's"
+  has "before anything in that hook that reads standard input"; has "consumes standard input"
+  run_installer queue
+  [ "$(printed_block)" = "$(expected_block "$(qdir)")" ] || note_fail "the queue installer's block is not the spec's"
+  has "before anything in that hook that reads standard input"; has "consumes standard input"
+  finish
+fi
+
+# The block, taken from the queue installer's own output and pasted before a hook's own lines,
+# refuses a failing commit by the holder and a passing one by a session without the lock, and lets
+# the holder's passing commit through, after which the hook's own lines run.
+if run block-pasted; then
+  begin block-pasted; new_repo; foreign_hook > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer queue; exit_is 3
+  { echo '#!/bin/sh'; printed_block; printf 'touch "%s"\nexit 0\n' "$D/own-lines-ran"; } > "$D/pasted"
+  [ "$(printed_block | wc -l | tr -d ' ')" = 13 ] || note_fail "the queue installer printed no whole block to paste"
+  cp "$D/pasted" "$(HOOKF)"
+  g checkout -q -b spec-1/x; commit_bad; hold_lock spec-1/x
+  try_push "$D/repo" origin spec-1/x; refused; has "$REFUSED"
+  g rm -q bad-x.md; g commit -qm fixed; hold_lock spec-2/other
+  try_push "$D/repo" origin spec-1/x; refused; has "$LOCKED"
+  [ ! -e "$D/own-lines-ran" ] || note_fail "the hook's own lines ran after a refusal"
+  hold_lock spec-1/x
+  try_push "$D/repo" origin spec-1/x; exit_is 0
+  [ -e "$D/own-lines-ran" ] || note_fail "the hook's own lines did not run after the allowed push"
+  finish
+fi
+
+if run block-still-foreign; then
+  begin block-still-foreign; new_repo; QD="$(qdir)"
+  { echo '#!/bin/sh'; expected_block "$QD"; echo 'exit 0'; } > "$(HOOKF)"; chmod +x "$(HOOKF)"; cp "$(HOOKF)" "$D/orig"
+  run_installer gate;  exit_is 3; same_file "$D/orig" "$(HOOKF)" "the gate installer changed a hook carrying the block"
+  run_installer queue; exit_is 3; same_file "$D/orig" "$(HOOKF)" "the queue installer changed a hook carrying the block"
+  finish
+fi
+
+# A stale block is said out loud: an empty queue, another queue, and two sdd_q= lines.
+if run block-stale; then
+  begin block-stale; new_repo; QD="$(qdir)"
+  for variant in empty other two; do
+    case "$variant" in
+      empty) { echo '#!/bin/sh'; expected_block ''; } > "$(HOOKF)" ;;
+      other) { echo '#!/bin/sh'; expected_block "$D/another queue"; } > "$(HOOKF)" ;;
+      two)   { echo '#!/bin/sh'; expected_block "$QD"; printf "sdd_q='%s'\n" "$QD"; } > "$(HOOKF)" ;;
+    esac
+    chmod +x "$(HOOKF)"; cp "$(HOOKF)" "$D/orig"
+    run_installer queue
+    exit_is 3; has "$REPLACE"
+    [ "$(printed_block)" = "$(expected_block "$QD")" ] || note_fail "$variant: the printed block does not carry the installer's queue"
+    same_file "$D/orig" "$(HOOKF)" "$variant: the hook was changed"
+  done
+  finish
+fi
+
+# Its mirror: a block naming the installer's own queue is current, and the installer says nothing
+# that contradicts that.
+if run block-current; then
+  begin block-current; new_repo; QD="$(qdir)"
+  { echo '#!/bin/sh'; expected_block "$QD"; } > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer queue
+  exit_is 3; has "$CURRENT"; lacks "must be replaced"; lacks "nothing is enforced"; lacks "nothing enforces it"
+  finish
+fi
+
+# The gate installer never sets or clears a queue: it keeps the one a block names, and prints an
+# empty one for a hook with no block.
+if run block-gate-keeps-queue; then
+  begin block-gate-keeps-queue; new_repo
+  { echo '#!/bin/sh'; expected_block "$D/some queue"; } > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer gate
+  exit_is 3; has "$CURRENT"
+  [ "$(printed_block)" = "$(expected_block "$D/some queue")" ] || note_fail "the printed block does not keep the block's queue"
+  foreign_hook > "$(HOOKF)"
+  run_installer gate
+  [ "$(printed_block)" = "$(expected_block '')" ] || note_fail "the printed block for a hook with no block is not empty-queued"
+  finish
+fi
+
+# With both installed (the queue installer first, then the gate installer, which wrote the wrapper
+# last), every reason for a refusal shows in one attempt, and each refusal is its own.
+both_fixture() { new_repo; install_queue; place_hook; g checkout -q -b spec-1/x; }
+
+if run both-holder-failing; then
+  begin both-holder-failing; both_fixture; commit_bad; hold_lock spec-1/x
+  try_push "$D/repo" origin spec-1/x; refused; has "$REFUSED"; lacks "$LOCKED"
+  finish
+fi
+
+# The queue's hook names the refused branch, which shows it received the ref list after the gate
+# had read it.
+if run both-nonholder-passing; then
+  begin both-nonholder-passing; both_fixture; commit_good; hold_lock spec-2/other
+  try_push "$D/repo" origin spec-1/x
+  refused; has "$LOCKED"; has "  Refused ref(s): spec-1/x"; lacks "$REFUSED"; lacks "$EXIT2"; lacks "$UNEXPORTED"
+  finish
+fi
+
+if run both-nonholder-failing; then
+  begin both-nonholder-failing; both_fixture; commit_bad; hold_lock spec-2/other
+  try_push "$D/repo" origin spec-1/x; refused; has "$REFUSED"; has "$LOCKED"
+  finish
+fi
+
+if run both-holder-passing; then
+  begin both-holder-passing; both_fixture; commit_good; hold_lock spec-1/x
+  try_push "$D/repo" origin spec-1/x; silent; reached spec-1/x
+  finish
+fi
+
+# The two overrides are independent: each skips its own check and nothing else.
+if run both-bypasses; then
+  begin both-bypasses; both_fixture; commit_bad; hold_lock spec-2/other
+  try_push_env "$D/repo" PR_QUEUE_BYPASS=1 origin spec-1/x; refused; has "$REFUSED"
+  try_push_env "$D/repo" DOCS_LINT_BYPASS=1 origin spec-1/x; refused; has "$LOCKED"
+  finish
+fi
+
+# A deleted queue takes its hook with it, and the wrapper's test for it lets the push through; the
+# gate still judges.
+if run both-queue-deleted; then
+  begin both-queue-deleted; both_fixture; rm -rf "$D/queue"
+  commit_bad; try_push "$D/repo" origin spec-1/x; refused; has "$REFUSED"
+  g checkout -q -b fine main; commit_good fine; try_push "$D/repo" origin fine; silent; reached fine
+  finish
+fi
+
+# A tree without the gate, with the queue installed by the queue installer alone: the queue's hook
+# still decides, and the wrapper prints nothing of its own.
+if run queue-tree-without-gate; then
+  begin queue-tree-without-gate; new_repo; install_queue
+  [ "$qrc" = 0 ] || note_fail "the queue installer exited $qrc"
+  g checkout -q -b spec-1/x; g rm -q scripts/hooks/pre-push-gate; commit_good; hold_lock spec-2/other
+  try_push "$D/repo" origin spec-1/x
+  refused; has "$LOCKED"; lacks "scripts/hooks/pre-push-gate"; lacks "$REFUSED"; lacks "$UNEXPORTED"
+  hold_lock spec-1/x
+  try_push "$D/repo" origin spec-1/x; silent
+  finish
+fi
+
+# The gate installer does not consult the queue's lock: it replaces only the wrapper, by rename.
+if run install-held-lock; then
+  begin install-held-lock; new_repo; install_queue; QD="$(qdir)"; hold_lock spec-1/x
+  run_installer gate; exit_is 0; wrapper_lines "$QD"
+  finish
+fi
+
 # A filter that matched no case is a misspelling, not a pass, and the sweep depends on this text.
 if [ -n "$FILTER" ] && [ "$((pass + fail))" -eq 0 ]; then
   echo "hooks-test: the filter '$FILTER' matched no case. Nothing ran, so nothing passed."
@@ -603,6 +1104,21 @@ fi
 echo "----"
 echo "hooks-test: $pass passed, $fail failed."
 [ "$fail" -eq 0 ] || exit 1
+
+# A FLOOR, NOT AN EXIT CODE. Every mechanical way to lose the corpus (a renamed case, a filter that
+# stops matching, a block deleted by a careless edit) ends with fewer cases run and a success line,
+# and a green run over less looks exactly like a green run over everything. TWO below the number
+# of `if run` blocks this file ships, so adding a case needs no edit here and removing one does: a
+# case pruned on purpose is a deliberate lowering in the same change, and two lost by accident red
+# the run. Every unfiltered run is held to it; a filtered run only with HOOKS_TEST_FLOOR=1, which
+# is how the floor's own probe below shows it fires. When cases are added, re-derive it to two
+# below the new count rather than leaving it to go stale under a growing corpus.
+CASES_MIN=65
+if { [ -z "$FILTER" ] || [ -n "${HOOKS_TEST_FLOOR:-}" ]; } && [ "$((pass + fail))" -lt "$CASES_MIN" ]; then
+  echo "hooks-test: only $((pass + fail)) case(s) ran, against a floor of $CASES_MIN. The corpus has shrunk"
+  echo "or gone missing; if cases were removed on purpose, lower CASES_MIN in the same change."
+  exit 1
+fi
 
 # --- the closing self-checks of an unfiltered run -------------------------------------------------
 if [ -z "$FILTER" ]; then
@@ -638,8 +1154,42 @@ judge_subrun() {
   plant_fail "$1" "the sub-run for $2 exited $3 without reporting on $2"; return 2
 }
 
+# run_mutant_installer <mutant dir> <file> <repo> — the mutant's installer in <repo>, its output
+# on standard output; the queue installer with its queue inside the mutant's directory.
+run_mutant_installer() {
+  if [ "$2" = hooks/install.sh ]; then ( cd "$3" && sh "$1/hooks/install.sh" 2>&1 ) || true
+  else ( cd "$3" && PR_QUEUE_DIR="$1/artifact-queue" sh "$1/pr-queue/install.sh" '.' 2>&1 ) || true; fi
+}
+
+# artifact_parses <kind> <mutant dir> <file> — for a `wrapper` or `block` plant, the artifact the
+# mutant installer produces must exist and parse. `sh -n` on an installer does not parse either,
+# because both are data in quoted heredocs: a wrapper line that lost a quote leaves the installer
+# parsing and the wrapper not, a push through it is refused for a syntax error, and the plant would
+# count as broken without its check ever running. An empty artifact is never parsed as nothing.
+artifact_parses() {
+  case "$1" in
+    wrapper)
+      A="$2/artifact-wrapper"; rm -rf "$A"; git init -q -b main "$A"
+      run_mutant_installer "$2" "$3" "$A" > /dev/null
+      if [ ! -s "$A/.git/hooks/pre-push" ]; then echo "the mutant wrote no wrapper to parse"; return 1; fi
+      if ! sh -n "$A/.git/hooks/pre-push" 2>/dev/null; then echo "the wrapper the mutant writes does not parse"; return 1; fi ;;
+    block)
+      A="$2/artifact-block"; rm -rf "$A"; git init -q -b main "$A"
+      foreign_hook > "$A/.git/hooks/pre-push"; chmod +x "$A/.git/hooks/pre-push"
+      run_mutant_installer "$2" "$3" "$A" | extract_block > "$2/artifact-block.sh"
+      if [ "$(sed -n 1p "$2/artifact-block.sh")" != "$BLOCK_TOP" ] ||
+         [ "$(sed -n '$p' "$2/artifact-block.sh")" != '# --- end of the pasted block; the pushed refs are in $sdd_refs ---' ]; then
+        echo "the mutant printed no block to parse"; return 1
+      fi
+      if ! sh -n "$2/artifact-block.sh" 2>/dev/null; then echo "the block the mutant prints does not parse"; return 1; fi ;;
+  esac
+  return 0
+}
+
 # plant <name> <kind> <file under SRC> <sed expression> <case>... — kind is `logic` for an edit to
-# a script's own logic, parsed with sh -n.
+# a script's own logic, parsed with sh -n; `wrapper` or `block` for an edit to the wrapper or the
+# block an installer carries, whose artifact is parsed as well. The kind is declared, not inferred,
+# because a logic plant on an installer can rightly stop it from writing a wrapper at all.
 plant() {
   pname="$1"; pkind="$2"; pfile="$3"; pexpr="$4"; shift 4
   M="$WORK/mut-$pname"; rm -rf "$M"; mkdir -p "$M"
@@ -650,6 +1200,9 @@ plant() {
   # A mutant that does not parse fails the sub-run's parse guard, which would count as "the case
   # went red" without the check ever being exercised.
   if ! sh -n "$M/$pfile" 2>/dev/null; then plant_fail "$pname" "the mutant does not parse, so its cases would fail for the wrong reason"; return 0; fi
+  if [ "$pkind" != logic ]; then
+    if ! why_artifact="$(artifact_parses "$pkind" "$M" "$pfile")"; then plant_fail "$pname" "$why_artifact"; return 0; fi
+  fi
   broke=0
   for c in "$@"; do
     set +e
@@ -688,6 +1241,40 @@ plant exit-cleanup      logic $G "s#^trap '\\[ -z \"\\\$SCRATCH\" \\] || rm -rf 
 plant signal-line       logic $G "s#^trap 'exit 1' HUP INT PIPE TERM\$#trap ':' HUP INT PIPE TERM#"                     gate-signals
 plant override-line     logic $G 's#^    printf .  Emergency override: DOCS_LINT_BYPASS=1 git push \.\.\.\\n\\n.$#    printf "\\n"#' gate-failing-commit
 
+# The wrapper, in each installer's copy. Each names cases whose fixture runs that installer LAST,
+# since the last installer to run is the one whose wrapper is in place.
+GI=hooks/install.sh; QI=pr-queue/install.sh
+plant wrapper-queue-refs         wrapper $GI 's#^  printf .%s\\n. "\$refs" | "\$Q/pre-push" "\$@" || rc=1$#  "$Q/pre-push" "$@" < /dev/null || rc=1#' both-nonholder-passing
+plant wrapper-gate-refs          wrapper $GI 's#^  printf .%s\\n. "\$refs" | sh "\$top/\$GATE" "\$@" || rc=1$#  sh "$top/$GATE" "$@" < /dev/null || rc=1#' install-enforces
+plant wrapper-gate-present       wrapper $GI 's#^if \[ -n "\$top" \] && \[ -f "\$top/\$GATE" \]; then$#if [ -n "$top" ]; then#' install-pushing-worktree
+plant wrapper-queue-present      wrapper $GI 's#^if \[ -n "\$Q" \] && \[ -x "\$Q/pre-push" \]; then$#if [ -n "$Q" ]; then#' both-queue-deleted
+plant wrapper-both-run           wrapper $GI 's#| sh "\$top/\$GATE" "\$@" || rc=1$#| sh "$top/$GATE" "$@" || exit 1#' both-nonholder-failing
+plant wrapper-exit               wrapper $GI 's#^exit "\$rc"$#exit 0#' install-enforces
+plant queue-wrapper-queue-refs   wrapper $QI 's#^  printf .%s\\n. "\$refs" | "\$Q/pre-push" "\$@" || rc=1$#  "$Q/pre-push" "$@" < /dev/null || rc=1#' queue-tree-without-gate
+plant queue-wrapper-gate-present wrapper $QI 's#^if \[ -n "\$top" \] && \[ -f "\$top/\$GATE" \]; then$#if [ -n "$top" ]; then#' queue-tree-without-gate
+
+# The block. block-pasted is built from the queue installer's output, so the first three prove that
+# installer's copy; the gate installer's copy is proved by block-printed's comparison with the spec.
+plant block-queue-refs           block $QI 's#^  printf .%s\\n. "\$sdd_refs" | "\$sdd_q/pre-push" "\$@" || sdd_rc=1$#  "$sdd_q/pre-push" "$@" < /dev/null || sdd_rc=1#' block-pasted
+plant block-gate-refs            block $QI 's#^  printf .%s\\n. "\$sdd_refs" | sh "\$sdd_top/scripts/hooks/pre-push-gate" "\$@" || sdd_rc=1$#  sh "$sdd_top/scripts/hooks/pre-push-gate" "$@" < /dev/null || sdd_rc=1#' block-pasted
+plant block-exit                 block $QI 's#^\[ "\$sdd_rc" -eq 0 \] || exit 1$#:#' block-pasted
+plant gi-block-queue-refs        block $GI 's#^  printf .%s\\n. "\$sdd_refs" | "\$sdd_q/pre-push" "\$@" || sdd_rc=1$#  "$sdd_q/pre-push" "$@" < /dev/null || sdd_rc=1#' block-printed
+
+# The gate installer.
+plant gi-foreign-anywhere   logic $GI 's#^  if sed -n .2p. "\$HOOK" 2>/dev/null | grep -q .^\# PR_QUEUE_WRAPPER.; then$#  if grep -q PR_QUEUE_WRAPPER "$HOOK" 2>/dev/null; then#' install-foreign-hand-marked
+plant gi-foreign-any        logic $GI 's#^  if sed -n .2p. "\$HOOK" 2>/dev/null | grep -q .^\# PR_QUEUE_WRAPPER.; then$#  if true; then#' install-foreign-plain
+plant gi-relative-hookspath logic $GI 's#^    \*) relative_hooks_path ;;$#    *) HOOKS="$REPO/$HOOKS_CFG" ;;#' install-relative-hookspath
+plant gi-keep-queue         logic $GI 's#^if write_wrapper "\$existing_q" "\$hook_tmp" 2>/dev/null; then$#if write_wrapper "" "$hook_tmp" 2>/dev/null; then#' compose-gate-over-queue-wrapper
+plant gi-block-queue        logic $GI 's#^    print_block "\$block_q"$#    print_block ""#' block-gate-keeps-queue
+plant gi-rename             logic $GI 's#^  mv -f "\$hook_tmp" "\$HOOK" || #  cat "$hook_tmp" > "$HOOK" \&\& rm -f "$hook_tmp" || #' install-rename
+plant gi-usage              logic $GI 's#^\[ "\$\#" -eq 0 \] || usage$#:#' install-usage
+
+# The queue installer.
+plant qi-foreign-anywhere   logic $QI 's#^  if sed -n .2p. "\$HOOK" 2>/dev/null | grep -q .^\# PR_QUEUE_WRAPPER.; then$#  if grep -q PR_QUEUE_WRAPPER "$HOOK" 2>/dev/null; then#' queue-foreign-hand-marked
+plant qi-block-compare      logic $QI 's#^  if \[ "\$block_n" -eq 1 \] && \[ "\$block_line" = "sdd_q=.\$Q." \]; then$#  if true; then#' block-stale
+plant qi-different-queue    logic $QI 's#^    if \[ -n "\$existing_q" \] && \[ "\$existing_q" != "\$Q" \]; then$#    if false; then#' compose-different-queue
+plant qi-current-quiet      logic $QI 's#^if \[ "\$block_verdict" != current \]; then unenforced=1; fi$#if true; then unenforced=1; fi#' block-current
+
 echo "----"
 echo "hooks-test sweep: $splant plant(s) broke their cases, $sfail failed."
 [ "$sfail" -eq 0 ] || exit 1
@@ -724,10 +1311,25 @@ probe plant-inert        "every case it names still passes" plant probe-inert lo
 probe plant-unreported   "without reporting on" judge_subrun probe-unreported gate-failing-commit 1 "a sub-run that printed nothing about its case"
 probe plant-no-such-case "names a case that does not exist" plant probe-nocase logic $G 's#if \[ "\${DOCS_LINT_BYPASS:-}" = "1" \]; then#if [ "${DOCS_LINT_BYPASS:-}" = "never" ]; then#' no-such-case-anywhere
 
+probe plant-wrapper-no-parse "the wrapper the mutant writes does not parse" plant probe-wrapper wrapper $GI 's#^exit "\$rc"$#exit "$rc#' install-enforces
+probe plant-block-no-parse   "the block the mutant prints does not parse"   plant probe-block block $QI 's#^\[ "\$sdd_rc" -eq 0 \] || exit 1$#[ "$sdd_rc -eq 0 ] || exit 1#' block-pasted
+probe plant-wrapper-empty    "the mutant wrote no wrapper to parse"          plant probe-no-wrapper wrapper $GI 's#^\[ "\$\#" -eq 0 \] || usage$#usage#' install-enforces
+probe plant-block-empty      "the mutant printed no block to parse"          plant probe-no-block block $QI 's#^\# --- docs-lint gate and PR queue: pasted by hand#\# --- the gate and the queue: pasted by hand#' block-pasted
+
 P="$WORK/probe-parse-gate"; rm -rf "$P"; mkdir -p "$P"; cp -R "$SRC/hooks" "$SRC/pr-queue" "$P/"
 printf 'if then "\n' >> "$P/hooks/pre-push-gate"
 probe_run parse-gate "FAIL  scripts/hooks/pre-push-gate does not parse" HOOKS_TEST_SRC="$P" sh "$SELF" gate-empty-stdin
+P="$WORK/probe-parse-installer"; rm -rf "$P"; mkdir -p "$P"; cp -R "$SRC/hooks" "$SRC/pr-queue" "$P/"
+printf 'if then "\n' >> "$P/hooks/install.sh"
+probe_run parse-installer "FAIL  scripts/hooks/install.sh does not parse" HOOKS_TEST_SRC="$P" sh "$SELF" gate-empty-stdin
 probe_run filter-no-match "matched no case" sh "$SELF" no-case-is-called-this
+
+# The floor fires on a filtered run held to it, and the same run without the switch passes, so the
+# refusal can only have come from the floor.
+probe_run floor "against a floor of $CASES_MIN" HOOKS_TEST_FLOOR=1 sh "$SELF" gate-empty-stdin
+set +e; env HOOKS_TEST_NO_SWEEP=1 sh "$SELF" gate-empty-stdin > /dev/null 2>&1; frc=$?; set -e
+if [ "$frc" -eq 0 ]; then echo "ok    guard floor-unswitched"
+else gfail=$((gfail + 1)); echo "FAIL  guard floor-unswitched: the filtered run without HOOKS_TEST_FLOOR exited $frc"; fi
 
 echo "----"
 [ "$gfail" -eq 0 ] || { echo "hooks-test: a guard probe failed — a refusal of the sweep's is not firing."; exit 1; }

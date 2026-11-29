@@ -365,7 +365,7 @@ if run origin-unreadable-enforced; then
   refuses origin-unreadable-enforced "you do not hold the PR queue lock"
 fi
 
-# A deleted queue directory takes the hook with it; the wrapper's exec-if-present is what lets
+# A deleted queue directory takes the hook with it; the wrapper's test that it is there is what lets
 # the push through. No plant: this is the wrapper, not the hook.
 if run absent-queue-ok; then
   new_repo absent-queue-ok; work_branch absent-queue-ok spec-1/x
