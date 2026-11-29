@@ -16,8 +16,8 @@ fresh-context review gate, watch PRs/main, and run the completion ritual. The fu
   after editing here, and commit both). `scripts/check-mirror.sh` runs in CI and goes red if the two
   drift in either direction — including the orphan a payload *deletion* leaves at the root, which the
   sync cannot clean up. `scripts/check-mirror-test.sh` runs before it in the same workflow and tests
-  the check itself, one fixture per finding and per refusal. The workflow is not a required status
-  check yet, so red does not block a merge.
+  the check itself, with a fixture for each finding and each refusal message. The workflow is not a
+  required status check yet, so red does not block a merge.
 
 ## Using it
 

@@ -202,7 +202,9 @@ of the template's own (`template-specs/`), `sh scripts/spec-lint.sh template-spe
 as well: the bare `sh scripts/spec-lint.sh` reads the empty `docs/specs/` and exits 0 over nothing.
 And when the change touches `scripts/check-mirror.sh` itself, `sh scripts/check-mirror-test.sh` is a
 pre-push gate: it is that check's fixture corpus and mutation sweep, CI runs it before the mirror
-check, and it is root-only, so the scaffold's `CLAUDE.md` cannot name it either. A change to any
+check, and it is root-only, so the scaffold's `CLAUDE.md` cannot name it either. A check added to
+`check-mirror.sh` owes that file a case and a plant — the sweep breaks only the checks it has a
+plant for, so green from it says nothing about one it was never told of. A change to any
 script with a `trap` owes `sh scripts/signal-test.sh` for the same reason — CI runs it in the same
 workflow, with its `--self-test` first.
 

@@ -29,11 +29,16 @@
 #
 # THE MUTATION SWEEP. A corpus proves its checks fire only if breaking a check turns a case red,
 # so after the cases pass, each PLANT below breaks one check in a copy of the gate — an edit that
-# must change exactly one line and leave a script that still parses — and re-runs the cases that
-# check owns, expecting at least one to fail. A plant whose cases all still pass is a check nothing
-# here tests, and a plant naming a case that does not exist fails rather than passing over nothing.
+# must change exactly one line and leave a script that still parses — and re-runs the cases named
+# for that check, expecting every one of them to fail. A plant whose cases all still pass is a
+# check nothing here tests, a named case that still passes is one that never needed the check, and
+# a plant naming a case that does not exist fails rather than passing over nothing.
 #
-# What the sweep does NOT plant, and why, so that nobody reads the list as complete:
+# The sweep is NOT a proof that every check is tested. It breaks the checks someone wrote a plant
+# for, in the ways someone thought to break them; a check with no plant, or a way of stopping that
+# no plant removes, is invisible to it. A new check owes its plants as well as its cases.
+#
+# What the sweep knowingly does NOT plant, and why, so that nobody reads the list as complete:
 #   - the gate's signal line, which scripts/signal-test.sh owns;
 #   - the `mktemp` failure, which exits 2 with no text of the gate's own to assert, and whose
 #     mutant would go on to write its lists at the filesystem root;
@@ -627,12 +632,16 @@ TAB=$(printf '\t')
 
 # malformed <case> <list> <entry, with @ for the list's first real entry> <what is wrong with it>
 # The list's first entry is replaced by the malformed spelling of itself, so the file or directory
-# it means to name is there, tracked, and would be exempt if the entry were written properly.
+# it means to name is there, tracked, and would be exempt if the entry were written properly. An
+# entry with no @ in it (a bare `.`) replaces the first entry as written.
 malformed() {
   run "$1" || return 0
   new_fixture
   first=$(entries "$2" "$G" | sed -n 1p); rest=$(entries "$2" "$G" | sed 1d)
-  entry="${3%%@*}$first${3#*@}"
+  case "$3" in
+    *@*) entry="${3%%@*}$first${3#*@}" ;;
+    *)   entry=$3 ;;
+  esac
   if [ -n "$rest" ]; then set_list "$2" "$entry
 $rest"; else set_list "$2" "$entry"; fi
   run_gate
@@ -655,6 +664,19 @@ malformed malformed-file-empty-component ROOT_ONLY      'sub//@'   "$E_EMPTY"
 malformed malformed-file-trailing-space  ROOT_ONLY      '@ '       "$E_WS"
 malformed malformed-file-trailing-tab    ROOT_ONLY      "@$TAB"    "$E_WS"
 malformed malformed-file-glob-question   ROOT_ONLY      '@?'       "$E_GLOB"
+
+# The `.` and `..` check is ONE line with FOUR ways to stop: two alternatives (`.` and `..`), each
+# matched as a whole component by wrapping the entry in a slash on BOTH sides. The leading slash is
+# what catches a component at the start, the trailing slash one at the end, and a bare `.` or `..`
+# needs both. The cases above only ever put the component at the start or in the middle, so a gate
+# that lost the trailing slash passed all of them and went back to reporting `template-specs/.` as
+# a STALE EXEMPTION. So: each of the two components, in each of the four positions.
+malformed malformed-file-leading-two-dots ROOT_ONLY      '../@'    "$E_DOT"
+malformed malformed-file-middle-dot       ROOT_ONLY      'sub/./@' "$E_DOT"
+malformed malformed-dir-ends-in-dot       ROOT_ONLY_DIRS '@/.'     "$E_DOT"
+malformed malformed-file-ends-in-two-dots ROOT_ONLY      '@/..'    "$E_DOT"
+malformed malformed-dir-only-a-dot        ROOT_ONLY_DIRS '.'       "$E_DOT"
+malformed malformed-file-only-two-dots    ROOT_ONLY      '..'      "$E_DOT"
 
 # Every defect of every entry in BOTH lists is reported before the exit: two entries in the first
 # list, one of them wrong twice over, and one in the second.
@@ -685,10 +707,18 @@ echo "check-mirror-test: $pass assertion(s) passed across $ran case(s), $fail fa
 
 # --- the mutation sweep ----------------------------------------------------------------------------
 # Runs only after a clean full run. Each plant is one sed edit to a copy of the gate, and the cases
-# that check owns. The plant passes when its edit changed exactly one line, the mutant still
-# parses and still carries both lists as written, and at least one of its cases went red against
-# it. A silence case is named by a plant too: breaking an exemption must turn it red, or the
-# exemption is a comment. The cases that went red are printed, so the pairing is on the record.
+# that need that check. The plant passes when its edit changed exactly one line, the mutant still
+# parses and still carries both lists as written, and EVERY case it names went red against it. A
+# silence case is named by a plant too: breaking an exemption must turn it red, or the exemption
+# is a comment. The cases that went red are printed, so the pairing is on the record.
+#
+# THE SWEEP KNOWS ONLY THE CHECKS THAT HAVE A PLANT. A check added to the gate with no line here,
+# or a new way for an old check to stop, is invisible to it, and it will report every plant green
+# over a gate that is half broken. It did: the `.`/`..` check matches a component by wrapping the
+# entry in a slash on both sides, the first plants removed only its two alternatives, and a gate
+# without the trailing slash passed all of them. So a compound check owes one plant per way it can
+# stop — each alternative of a `case`, each half of an `||`, each test inside a half, each side of
+# a wrapper — and one case per position that only that way catches.
 [ -z "$FILTER" ] && [ -z "${CHECK_MIRROR_TEST_NO_SWEEP:-}" ] || exit 0
 
 splant=0; sfail=0
@@ -708,7 +738,7 @@ plant() {  # <name> <sed expression> <case>...
   if [ "$(entries ROOT_ONLY "$M")" != "$LIST" ] || [ "$(entries ROOT_ONLY_DIRS "$M")" != "$DIRS" ]; then
     sfail=$((sfail + 1)); echo "FAIL  plant $pname: the edit changed a list, so its cases fail for the wrong reason"; return 0
   fi
-  red=""; reasons=""
+  red=""; green=""; reasons=""
   for c in "$@"; do
     set +e
     CHECK_MIRROR_TEST_SRC="$M" CHECK_MIRROR_TEST_NO_SWEEP=1 "$SH" "$0" "$c" > "$WORK/sub.out" 2>&1; prc=$?
@@ -726,13 +756,22 @@ plant() {  # <name> <sed expression> <case>...
       red="$red $c"
       reasons="$reasons$(grep '^FAIL  ' "$WORK/sub.out" | sed -n '1s/^FAIL  /        /p')
 "
+    else
+      green="$green $c"
     fi
   done
-  if [ -n "$red" ]; then
+  if [ -z "$red" ]; then
+    sfail=$((sfail + 1)); echo "FAIL  plant $pname: every case it names still passes — nothing tests that check"
+  elif [ -n "$green" ]; then
+    # EVERY named case must go red, not one of them. A plant line is a claim about which cases
+    # need the check, and a case that passes without it is a claim nobody has tested — which is
+    # how a case list comes to look like coverage of a position or an alternative it never probes.
+    sfail=$((sfail + 1)); echo "FAIL  plant $pname: named but still passing without that check:$green — name only the cases that need it"
+  else
     splant=$((splant + 1)); echo "ok    plant $pname — red:$red"
     # The first assertion each red case failed, so a kill for the wrong reason is visible.
     printf '%s' "$reasons"
-  else sfail=$((sfail + 1)); echo "FAIL  plant $pname: every case it names still passes — nothing tests that check"; fi
+  fi
 }
 
 # The list entries: each form, each alternative of a form, each list, and that everything is
@@ -744,8 +783,10 @@ plant entry-ws-trailing-tab   's#|\*" "|\*"\$tab") bad_entry#|*" ") bad_entry#' 
 plant entry-leading-slash     's#in /\*) bad_entry#in "") bad_entry#'                                malformed-file-leading-slash
 plant entry-trailing-slash    's#in \*/) bad_entry#in "") bad_entry#'                                malformed-dir-trailing-slash malformed-file-trailing-slash
 plant entry-empty-component   's#in \*//\*) bad_entry#in "") bad_entry#'                             malformed-file-empty-component
-plant entry-dot               's#in \*/\./\*|\*/\.\./\*) bad_entry#in */../*) bad_entry#'            malformed-dir-dot-slash malformed-file-dot-slash
-plant entry-dotdot            's#in \*/\./\*|\*/\.\./\*) bad_entry#in */./*) bad_entry#'             malformed-file-dotdot
+plant entry-dot               's#in \*/\./\*|\*/\.\./\*) bad_entry#in */../*) bad_entry#'            malformed-dir-dot-slash malformed-file-dot-slash malformed-file-middle-dot malformed-dir-ends-in-dot malformed-dir-only-a-dot
+plant entry-dotdot            's#in \*/\./\*|\*/\.\./\*) bad_entry#in */./*) bad_entry#'             malformed-file-leading-two-dots malformed-file-dotdot malformed-file-ends-in-two-dots malformed-file-only-two-dots
+plant entry-dot-at-the-start  's#^    case "/\$entry/" in#    case "$entry/" in#'                    malformed-dir-dot-slash malformed-file-leading-two-dots malformed-dir-only-a-dot malformed-file-only-two-dots
+plant entry-dot-at-the-end    's#^    case "/\$entry/" in#    case "/$entry" in#'                    malformed-dir-ends-in-dot malformed-file-ends-in-two-dots malformed-dir-only-a-dot malformed-file-only-two-dots
 plant entry-glob-star         's#in \*\\\*\*|\*\\?\*|\*\\\[\*) bad_entry#in *\\?*|*\\[*) bad_entry#'  malformed-dir-glob-star
 plant entry-glob-question     's#in \*\\\*\*|\*\\?\*|\*\\\[\*) bad_entry#in *\\**|*\\[*) bad_entry#'  malformed-file-glob-question
 plant entry-glob-bracket      's#in \*\\\*\*|\*\\?\*|\*\\\[\*) bad_entry#in *\\**|*\\?*) bad_entry#'  malformed-dir-glob-bracket
@@ -794,6 +835,13 @@ plant missing                 's#^  elif \[ ! -f "\$dst" \]; then$#  elif false;
 plant differs                 's#^  elif ! cmp -s "\$src" "\$dst"; then$#  elif false; then#'        differs
 plant mode-payload-exec       's#{ \[ -x "\$src" \] && \[ ! -x "\$dst" \]; } ||#{ false; } ||#'      mode-payload-exec
 plant mode-root-exec          's#|| { \[ ! -x "\$src" \] && \[ -x "\$dst" \]; }; then#|| { false; }; then#' mode-root-exec
+# Each half of the MODE condition is itself two tests, and losing either turns the half into a
+# false positive: on a pair that is executable on both sides, or on neither. The baseline holds one
+# pair of each kind.
+plant mode-half-1-payload-bit 's#{ \[ -x "\$src" \] && \[ ! -x "\$dst" \]; } ||#{ [ ! -x "$dst" ]; } ||#' baseline-ok
+plant mode-half-1-root-bit    's#{ \[ -x "\$src" \] && \[ ! -x "\$dst" \]; } ||#{ [ -x "$src" ]; } ||#' baseline-ok
+plant mode-half-2-payload-bit 's#|| { \[ ! -x "\$src" \] && \[ -x "\$dst" \]; }; then#|| { [ -x "$dst" ]; }; then#' baseline-ok
+plant mode-half-2-root-bit    's#|| { \[ ! -x "\$src" \] && \[ -x "\$dst" \]; }; then#|| { [ ! -x "$src" ]; }; then#' baseline-ok
 
 # The reverse walk, root to payload: each subtraction, then the orphan test.
 plant orphan-minus-files      's#^comm -23 "\$tmp/root_all" "\$tmp/root_only" > "\$tmp/root_listed"$#cp "$tmp/root_all" "$tmp/root_listed"#' baseline-ok

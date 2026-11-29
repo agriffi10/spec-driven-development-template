@@ -46,7 +46,9 @@
 #
 # Usage: scripts/check-mirror.sh
 # Its fixture corpus and mutation sweep: sh scripts/check-mirror-test.sh — run it
-# whenever this file changes. CI runs it before this check.
+# whenever this file changes. CI runs it before this check. A check added here
+# owes that file a case and a plant, one per way the check can stop: the sweep
+# breaks only the checks it has a plant for, and passes over any other untested.
 # POSIX sh — no bashisms; runs anywhere /bin/sh exists (CI runs dash).
 
 set -eu

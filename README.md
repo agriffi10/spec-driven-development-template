@@ -245,6 +245,10 @@ the router's table says.
    mirror check, the test of that check, the script that copies one over the other, and the workflow
    that runs them. In your project the check will fail, because it compares the root files against
    the copy inside the skill, so it goes red the moment you customize `CLAUDE.md` in step 2.
+   `scripts/signal-test.sh` is the odd one out, because it would still pass in your project: the
+   shell scripts it checks stay with you. It goes because the workflow you are deleting is the only
+   thing that runs it, and its job is to check this template's own scripts, which reach you already
+   checked.
    `.claude-plugin/` publishes this template's skill, which your project does not do.
    `template-specs/` holds the specs for changes to the template itself; your project's specs go in
    `docs/specs/`. If you use the plugin (see *Making the skill available*), delete
@@ -480,8 +484,8 @@ intro and one table of areas, that each decision under `docs/decisions/<area>/` 
 fence and an entry behind it, that the indexes are fresh, and that each rulebook cites its sources. The last two are maintenance scripts for *this* template repository, explained under
 [Why the scaffold exists in two places](#why-the-scaffold-exists-in-two-places); projects created
 from the template don't need them. `check-mirror-test.sh` does for the mirror check what
-`spec-lint-test.sh` does for spec-lint: it proves that each of its checks still fires, and CI runs it
-before the check itself.
+`spec-lint-test.sh` does for spec-lint: it runs the check against small repositories built to trip
+it, so that a check which has stopped firing is noticed, and CI runs it before the check itself.
 
 ## What every file does
 
@@ -527,7 +531,7 @@ before the check itself.
 | `scripts/pr-queue/PROTOCOL.md` | The protocol the agents read: the four commands, what the lock covers, the configuration seams, and the stale-entry rules. | Claude (multi-agent runs) |
 | `scripts/sync-from-skill.sh` | Maintenance for **this template repo only** — regenerates the root scaffold from the skill's canonical copy. Delete it in a derived project. | Maintainers of this template |
 | `scripts/check-mirror.sh` | Maintenance for **this template repo only** — fails if the root scaffold has drifted from the canonical copy, in either direction. Two lists in the script name what is root-only by design and so exempt: exact files, and whole directories (`template-specs/` is the one entry). Each entry is checked too — it must be written exactly as git lists the path (an entry such as `./README.md` or `template-specs/` is refused by name rather than silently matching nothing), a listed file must exist, a listed directory must hold a tracked file, and the payload must ship nothing under it. Delete it in a derived project, where customizing `CLAUDE.md` makes it fail by design. | CI + maintainers |
-| `scripts/check-mirror-test.sh` | Maintenance for **this template repo only** — the **POSIX** fixture corpus for the mirror check. A check that is only ever run on a healthy repository can stop working without anyone noticing, so this builds a small throwaway git repository for every problem the check can report and every case where it must refuse to run, and asserts the exact message each one produces. It also covers the cases the check must leave alone, such as an untracked file or the skill's own `SKILL.md`. It then runs a **mutation sweep**: it breaks each check in turn in a copy of the script and requires at least one case to fail, which proves that every check is really tested. Run it whenever you change `check-mirror.sh`. Delete it in a derived project. | CI + maintainers |
+| `scripts/check-mirror-test.sh` | Maintenance for **this template repo only** — the **POSIX** fixture corpus for the mirror check. A check that is only ever run on a healthy repository can stop working without anyone noticing, so this builds a small throwaway git repository for each problem the check can report and each reason it can give for refusing to run, and asserts the exact message each one produces. It also covers cases the check must leave alone, such as an untracked file or the skill's own `SKILL.md`. It then runs a **mutation sweep**: it works through a list of the script's checks, breaks each one in a copy of the script, and requires every case named for that check to fail. The sweep knows only the checks on its list, so it shows that those are tested and says nothing about a check added without a line there. Run it whenever you change `check-mirror.sh`. Delete it in a derived project. | CI + maintainers |
 | `scripts/signal-test.sh` | Maintenance for **this template repo only** — every script under `scripts/` with a `trap` must end its signal handling with one column-0 `trap 'exit N' HUP INT PIPE TERM`, trap no signal after it or off column 0, and exit with that N on each of the four. A script with no trap is not checked. A handler that only cleans up lets the shell resume after it; an untrapped signal kills dash without its EXIT trap. `--self-test` runs it against fixtures, one per way of breaking the rule. Delete it in a derived project. | CI + maintainers |
 | `.github/workflows/spec-lint.yml` | Runs the spec-lint corpus and then spec-lint, on pull requests and pushes to `main` that touch `docs/specs/`, the spec template, the lint script, the frontmatter reader, its corpus, or the workflow itself. | CI |
 | `.github/workflows/check-mirror.yml` | Runs the mirror check's corpus, then the mirror check, the signal test and spec-lint over `template-specs/` on every pull request and push to `main`, in **this template repo only**. The corpus runs first because a passing mirror check shows only that this repository passes, while the corpus shows that each check can still fail. The template's own specs are linted here because `spec-lint.yml` is part of the scaffold and is filtered to `docs/specs/`. Deliberately not path-filtered — the failure it exists to catch is a change in a path nobody thought to list. Delete it in a derived project. | CI |
@@ -625,7 +629,7 @@ which is which tells you what breaks silently if you skip a step.
 | One pull request open at a time when several agents share the repo | `scripts/pr-queue/` (the `pre-push` hook) |
 | A branch is rebased on current `main` before it reaches the remote | `scripts/pr-queue/pre-push`, **for branches matching the enforced pattern in a checkout where the queue is installed** — a solo session, a repo that never installs it, and a branch outside the pattern are all still on prose alone. Nothing checks this server-side; GitHub's "require branches to be up to date" is the setting that would |
 | The root scaffold matches the skill's canonical copy | `check-mirror.sh` (CI **and** local pre-push — the other gates cannot see the mirror) |
-| The mirror check's own checks still fire | `check-mirror-test.sh` (CI, before the mirror check, **this template repo only**) — a fixture per finding, per refusal and per exemption, each asserting its own message, plus a sweep that breaks every check in turn and requires a case to fail |
+| The mirror check's own checks still fire | `check-mirror-test.sh` (CI, before the mirror check, **this template repo only**) — a fixture per finding, per refusal message and per exemption, each asserting its own message, plus a sweep that breaks each check on its list in turn and requires the cases named for it to fail. A check with no line in the sweep is not covered by it |
 | Every script with a `trap` exits on a signal rather than resuming | `signal-test.sh` (CI, in the check-mirror workflow, **this template repo only**) |
 | The template's own specs, in `template-specs/`, pass spec-lint | `spec-lint.sh template-specs` (CI, in the check-mirror workflow, **this template repo only**) |
 | Your language's own quality gates | the `ci.yml` you create from `ci.yml.example` |
@@ -647,9 +651,12 @@ file removed by hand — the sync will not do it.
 
 **Changing the mirror check.** After any edit to `scripts/check-mirror.sh`, run
 `sh scripts/check-mirror-test.sh`. A new check needs a case that trips it, a case it must leave
-alone, and a line in the sweep at the bottom of that file that breaks it; the sweep fails if any
-check can be broken without a case noticing. A new root-only file needs only a line in the script's
-`ROOT_ONLY` list, because the test builds its fixtures from that list.
+alone, and a line in the sweep at the bottom of that file that breaks it. The line is not optional:
+the sweep can only break the checks it has a line for, so it fails when one of *those* can be broken
+without its cases noticing, and it passes straight over a check that was added without one. A check
+that can stop in more than one way, such as a pattern with several alternatives, needs a line and a
+case for each way. A new root-only file needs only a line in the script's `ROOT_ONLY` list, because
+the test builds its fixtures from that list.
 
 **Adding a best-practices domain.** Create `docs/best-practices/<domain>/<domain>.md` written the way
 the existing ones are: frontmatter (`type: Rulebook`, `title`, `description`, its `sources` — each
@@ -728,9 +735,9 @@ delete it: the file or directory it means is usually there. A space inside a nam
 If you changed `scripts/check-mirror.sh` itself and the workflow fails one step earlier, in *Run the
 mirror-check corpus*, the test of the check is what failed. Run `sh scripts/check-mirror-test.sh`
 locally. A line starting `FAIL` names the case and what it expected. A line starting `FAIL  plant`
-means the sweep could not show that one check is still tested. Either the line that the plant edits
-has changed, in which case the plant needs updating to match it, or the check can now be broken
-without any case noticing, in which case it needs a case.
+means the sweep could not show that one check on its list is still tested. Either the line that the
+plant edits has changed, in which case the plant needs updating to match it, or a case named for
+that check no longer fails when the check is broken, in which case the check needs a case that does.
 
 **`check-mirror` fails in a project I created from this template.** It's meant to, and the fix is to
 delete it. That check exists to keep the template's own two copies of the scaffold identical; your
@@ -738,8 +745,9 @@ project has one scaffold, and customizing `CLAUDE.md` or `docs/` makes the root 
 bundled in the skill. Remove `scripts/check-mirror.sh`, `scripts/check-mirror-test.sh`,
 `scripts/sync-from-skill.sh`, `.github/workflows/check-mirror.yml` and `scripts/signal-test.sh`,
 along with `.claude-plugin/`, which publishes this template's skill, and `template-specs/`, which
-holds the template's own specs and is linted only by that workflow. This is the same list as step 5
-of the Quick start. Keep the rest of `.claude/skills/spec-driven/` unless you use the plugin.
+holds the template's own specs and is linted only by that workflow. `scripts/signal-test.sh` would
+not fail in your project; it goes because that workflow is the only thing that runs it. This is the
+same list as step 5 of the Quick start, which gives the reason for each item. Keep the rest of `.claude/skills/spec-driven/` unless you use the plugin.
 
 **My edits to `docs/` keep disappearing.** In *this* template repository, the root `docs/`,
 `CLAUDE.md` and `.github/` are generated from the skill's payload, and the sync overwrites them. Edit
