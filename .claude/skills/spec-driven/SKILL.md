@@ -49,7 +49,7 @@ When a repo has no spec-driven docs yet:
    mirror of `template/`, `scripts/sync-from-skill.sh` regenerates it, and edits belong in `template/`
    followed by a sync. Steps 3 and 6 below would fill in the mirror and delete `ci.yml.example`, which
    must survive there.
-2. `chmod +x scripts/spec-lint.sh scripts/spec-lint-test.sh scripts/docs-lint.sh scripts/docs-lint-test.sh scripts/gen-index.sh scripts/pr-queue-test.sh scripts/pr-queue/queue.sh scripts/pr-queue/pre-push scripts/pr-queue/install.sh scripts/pr-queue/install-test.sh`.
+2. `chmod +x scripts/spec-lint.sh scripts/spec-lint-test.sh scripts/docs-lint.sh scripts/docs-lint-test.sh scripts/gen-index.sh scripts/pr-queue-test.sh scripts/pr-queue/queue.sh scripts/pr-queue/pre-push scripts/pr-queue/install.sh scripts/pr-queue/install-test.sh scripts/hooks/pre-push-gate scripts/hooks/install.sh scripts/hooks-test.sh`.
 3. Fill in the placeholders in `CLAUDE.md` (Project Overview, Layout, Tech Stack, Code Conventions,
    Common Commands) from what the repo actually is — detect the language/build/test/lint tooling from
    the manifest (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, …) rather than guessing.
@@ -76,10 +76,17 @@ When a repo has no spec-driven docs yet:
    passes cleanly on a fresh scaffold — docs-lint only until the shipped rulebooks' `stale_after`
    date, after which it fails them until their sources are re-read: `docs/process/knowledge-layout.md`
    → *Rulebooks*). Then run `sh scripts/spec-lint-test.sh`, `sh scripts/docs-lint-test.sh`,
-   `sh scripts/pr-queue-test.sh` and `sh scripts/pr-queue/install-test.sh`. The two doc-linter
-   corpora hold a case floor and fail when the fixtures did not arrive; for the two queue corpora
-   **check the case COUNTS, not the exit status** — each reports "N passed", and an N of 0 there
-   exits 0 exactly like a healthy one.
+   `sh scripts/hooks-test.sh`, `sh scripts/pr-queue-test.sh` and
+   `sh scripts/pr-queue/install-test.sh`. The two doc-linter corpora and `hooks-test.sh` hold a case
+   floor and fail rather than print a success line over too few cases (the doc-linter ones when the
+   fixtures did not arrive); for the two queue corpora **check the case COUNTS, not the exit
+   status** — each reports "N passed", and an N of 0 there exits 0 exactly like a healthy one.
+8. **Tell the user to install the docs-lint push gate**, once in every clone:
+   `sh scripts/hooks/install.sh`. Do not run it yourself, and do not add it to the allow-list: it
+   writes into `.git/hooks`, which is the same reason the queue's installer is run once, by a person.
+   Say what it does: a push whose commit fails `docs-lint` is then refused, with the override
+   `DOCS_LINT_BYPASS=1`; a `pre-push` hook of the user's own is left alone and the installer prints
+   a block to paste into it; and git does not version hooks, so every clone needs its own run.
 
 **Updating a repo scaffolded before specs, decisions and rulebooks carried frontmatter** is a
 migration, not a copy: the new `spec-lint.sh` fails every old spec in CI the moment it lands, and
@@ -136,6 +143,43 @@ names most of what is left (`docs/process/agent-roles.md` → *Fences* says what
 does not read the prose of `completion-ritual.md`, the PR template or `CLAUDE.md`, so finish with
 `git grep -n -i -e model-routing -e 'routing table' -e 'default model'` and read every hit outside
 the linter and its fixtures.
+
+**Updating a repo scaffolded before the pre-push gate** is done the same way, by applying the one
+template commit that added the gate, its installer and its corpus. That commit cannot name itself,
+so the lookup finds it by a phrase it introduced to this file, and is limited to this file's path
+because the spec that described the change carries the same phrase. From this repo's root, with the
+template cloned at `<template>`:
+
+```bash
+(
+  git -C <template> fetch -q origin
+  c=$(git -C <template> log --reverse --format=%h -S'Updating a repo scaffolded before the pre-push gate' origin/main -- .claude/skills/spec-driven/SKILL.md | head -1)
+  [ -n "$c" ] || { echo "the pre-push gate is not on the template's origin/main: stop"; exit 1; }
+  git -C <template> diff --binary --no-renames "$c^" "$c" |
+    git apply --index --reject --whitespace=nowarn --exclude=CLAUDE.md --exclude=README.md \
+      --exclude=.claude/settings.json --exclude=scripts/sync-from-skill.sh --exclude='template-specs/*' ||
+    { echo "apply of $c failed: merge its .rej files, then apply what is left"; exit 1; }
+)
+```
+
+That takes `scripts/hooks/`, `scripts/hooks-test.sh`, the queue installer's new wrapper and block,
+its corpus's new cases, and the prose in `docs/process/` and the PR template. Add
+`--exclude='.claude/skills/*'` if this repo does not vendor the skill. Then, by hand: merge the two
+permission entries, `"Bash(sh scripts/hooks-test.sh *)"` and `"Bash(sh scripts/hooks-test.sh)"`,
+into `.claude/settings.json`; make the three new scripts executable with
+`chmod +x scripts/hooks/pre-push-gate scripts/hooks/install.sh scripts/hooks-test.sh`; and add this
+one line to `CLAUDE.md`'s *Common Commands*, after the `# pr-queue tests:` line:
+
+```text
+# push gate: sh scripts/hooks/install.sh (a person, once per clone); tests: sh scripts/hooks-test.sh
+```
+
+That line and the `session-rhythm.md` edit the diff brings add 229 bytes to the always-loaded set;
+if `docs-lint.sh` then fails a budget this repo re-ratcheted, raise it by that much in the same
+change. Run `sh scripts/hooks-test.sh`, `sh scripts/pr-queue-test.sh` and
+`sh scripts/pr-queue/install-test.sh`. Finally, a person runs `sh scripts/hooks/install.sh` once in
+every clone, because hooks are not versioned. A clone with the PR queue installed keeps its queue:
+the installer upgrades the queue's wrapper in place and keeps the queue it names.
 
 Keep the always-loaded tier (`CLAUDE.md`) lean — it must not regrow into a wall of prose. `docs-lint.sh`
 now enforces that rather than asking you to remember it. In a project that ran this template the
@@ -242,7 +286,8 @@ finished sessions, and the end of the arc.
 
 One fact about installing is worth knowing before the first run: `install.sh` exits **3**, having
 installed everything else, when it could not wire the hook — a foreign `pre-push` already occupies
-the path (its message says what to add by hand, and the queue is inert until someone does), the
+the path (its message prints a block to paste into that hook, before anything in it that reads
+standard input, and the queue is inert until someone does), the
 existing wrapper names a **different** queue (left alone; the old queue stays enforced, and the
 message says how to upgrade it instead), the hooks directory could not be written, or
 `core.hooksPath` is relative (a wrapper there fires in the main worktree only, so linked worktrees

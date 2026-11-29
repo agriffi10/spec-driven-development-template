@@ -266,6 +266,21 @@ the router's table says.
    trap bites you, one line there stops it biting the next session.
 9. Write your first spec (see below).
 
+**Then install the docs-lint push gate, once in every clone.** The one command, run by a person
+rather than by Claude, from anywhere inside the checkout:
+
+```bash
+sh scripts/hooks/install.sh
+```
+
+It writes the hooks directory's `pre-push`, after which a push whose commit fails `docs-lint` is
+refused, with the linter's output and the one override, `DOCS_LINT_BYPASS=1`. The gate judges the
+commit being pushed, not your working tree. If a `pre-push` hook of your own is already there, the
+installer leaves it exactly as it is, exits 3, and prints a short block to paste into that hook,
+before anything in it that reads standard input. A clone with the PR queue installed keeps its
+queue, because both installers write the same wrapper. git does not version hooks, so every clone
+(yours, a colleague's, a fresh one on another machine) needs its own run.
+
 You do **not** need to run the skill's scaffolding mode: a repository made from this template already
 has both the documents and the skill. Scaffolding is for retrofitting a repository that doesn't.
 
@@ -410,9 +425,10 @@ the earlier default did in both repos that took it. The installer refuses a blan
 pattern, keeps an existing one on a re-install and says so, and prints how many of the repo's
 branches the live pattern matches. The script copies the queue somewhere shared under your home
 directory and installs a `pre-push` hook, so a session that tries to push out of turn — or with a
-base behind `main` — is stopped rather than reminded. If you already have a `pre-push` hook of your
-own, or one pointing at a different queue, or a relative `core.hooksPath` (which linked worktrees
-would not resolve), it says so and leaves it alone.
+base behind `main` — is stopped rather than reminded. The same hook runs the docs-lint gate first,
+so installing the queue also installs the gate. If you already have a `pre-push` hook of your own,
+or one pointing at a different queue, or a relative `core.hooksPath` (which linked worktrees would
+not resolve), it says so and leaves it alone; for a hook of your own it prints a block to paste in.
 
 **Briefing each session.** Fill in `docs/templates/multi-agent-briefing.md` per session and paste it
 as that session's first message. It covers what a session cannot work out for itself: to work in its
@@ -529,6 +545,9 @@ it, so that a check which has stopped firing is noticed, and CI runs it before t
 | `scripts/pr-queue/install.sh` | One-time setup for a multi-agent run: places the queue outside the repo and installs the hook wrapper. Refuses a blank or uncompilable pattern and an upgrade under a held lock; keeps an existing pattern and says so; leaves a foreign hook, or one naming a different queue, alone. | You + Claude |
 | `scripts/pr-queue/install-test.sh` | **POSIX** fixture corpus for the installer — its refusals, its enforcement summary, and what it does to a hook that is already there — built in throwaway repos under `$TMPDIR`. Run it whenever you change `install.sh`. | Claude |
 | `scripts/pr-queue/PROTOCOL.md` | The protocol the agents read: the four commands, what the lock covers, the configuration seams, and the stale-entry rules. | Claude (multi-agent runs) |
+| `scripts/hooks/pre-push-gate` | The **docs-lint push gate**: exports each commit being pushed and runs that commit's own `scripts/docs-lint.sh` over it, refusing the push when the linter fails or could not run, or the commit could not be exported. Tags, deletions and commits that carry no linter pass in silence; `DOCS_LINT_BYPASS=1` is its one override. Run by the `pre-push` wrapper from the worktree a push is made from. | Git |
+| `scripts/hooks/install.sh` | One-time setup per clone for the gate: writes the `pre-push` wrapper that runs the gate and then the PR queue's hook when one is installed, keeping any queue a wrapper already names. Leaves a hook of your own alone and prints a block to paste into it; refuses a relative `core.hooksPath`. | You (once per clone) |
+| `scripts/hooks-test.sh` | **POSIX** fixture corpus for the gate, the wrapper and both installers — real pushes to real bare repos, each case asserting the refusal text or silence, then a mutation sweep that breaks each check in a copy and asserts its cases go red. Run it whenever you change an installer or anything under `scripts/hooks/`. | you + Claude (when the gate or an installer changes) |
 | `scripts/sync-from-skill.sh` | Maintenance for **this template repo only** — regenerates the root scaffold from the skill's canonical copy. Delete it in a derived project. | Maintainers of this template |
 | `scripts/check-mirror.sh` | Maintenance for **this template repo only** — fails if the root scaffold has drifted from the canonical copy, in either direction. Two lists in the script name what is root-only by design and so exempt: exact files, and whole directories (`template-specs/` is the one entry). Each entry is checked too — it must be written exactly as git lists the path (an entry such as `./README.md` or `template-specs/` is refused by name rather than silently matching nothing), a listed file must exist and be a file rather than a directory, a listed directory must hold a tracked file, and the payload must ship nothing under it. Delete it in a derived project, where customizing `CLAUDE.md` makes it fail by design. | CI + maintainers |
 | `scripts/check-mirror-test.sh` | Maintenance for **this template repo only** — the **POSIX** fixture corpus for the mirror check. A check that is only ever run on a healthy repository can stop working without anyone noticing, so this builds a small throwaway git repository for each problem the check can report and each reason it can give for refusing to run, and asserts the exact message each one produces. It also covers cases the check must leave alone, such as an untracked file or the skill's own `SKILL.md`. It then runs a **mutation sweep**: it works through a list of the script's checks, breaks each one in a copy of the script, and requires every case named for that check to fail. The sweep knows only the checks on its list, so it shows that those are tested and says nothing about a check added without a line there. Run it whenever you change `check-mirror.sh`. Delete it in a derived project. | CI + maintainers |
@@ -538,7 +557,7 @@ it, so that a check which has stopped firing is noticed, and CI runs it before t
 | `.github/workflows/ci.yml.example` | **Inert** template for your language's formatter, linter, type-checker and tests (Node and Python jobs included). The `.example` extension means GitHub never runs it; you turn it into a real `ci.yml` at setup. | CI (once you fill it in) |
 | `.github/pull_request_template.md` | PR checklist restating the rules: maps to the plan, no new open questions, **both framed pre-push reviews done**, gates green, owed criteria named, watch to green. | You + Claude |
 | `.claude/rules/*.md` | **Path-scoped pointers**, one per governed tree, of two kinds: the process kind (specs, delivery docs, the register, the process, the PR queue, the agents, the rulebooks, the architecture doc), which says which process part to read first, and `decisions-<area>.md`, one per decision area that declares what it governs, which says to read that area's fences in the generated index first. Each fires when Claude reads or edits a matching file — with a file tool, or a one-file shell read with no pipe or redirect (`docs/process/INDEX.md` says which). A backstop for a session that forgot, not the mechanism. | Claude Code (on read or edit) |
-| `.claude/settings.json` | The **permission allow-list** a build needs to run unattended: the gate scripts, `git fetch`/`worktree`/`rebase`/`push`, and `gh pr create`/`view`/`checks`/`merge` plus `gh run list`/`view`. Without it a session stops at "I'll open the PR" — before an outward action the harness asks, or in auto mode sends it to the classifier, unless a rule says not to. Merge it into an existing settings file; review what it grants. Its rules take effect only once you have trusted the folder (the workspace trust dialog), and a matching `ask` rule in your user settings still prompts. It deliberately omits `scripts/pr-queue/install.sh` (run once, by a person) and `gh api` (too broad to allow by prefix). | Claude Code (at startup); you review it |
+| `.claude/settings.json` | The **permission allow-list** a build needs to run unattended: the gate scripts, `git fetch`/`worktree`/`rebase`/`push`, and `gh pr create`/`view`/`checks`/`merge` plus `gh run list`/`view`. Without it a session stops at "I'll open the PR" — before an outward action the harness asks, or in auto mode sends it to the classifier, unless a rule says not to. Merge it into an existing settings file; review what it grants. Its rules take effect only once you have trusted the folder (the workspace trust dialog), and a matching `ask` rule in your user settings still prompts. It deliberately omits `scripts/pr-queue/install.sh` and `scripts/hooks/install.sh` (run once, by a person) and `gh api` (too broad to allow by prefix). | Claude Code (at startup); you review it |
 | `.claude/agents/*.md` | The **subagent roles** the roles table names — `spec-author`, `reviewer`, `implementer`, `scout` — each carrying its brief and `model: inherit`. | Claude Code (when delegating) |
 | `.claude/skills/spec-driven/SKILL.md` | The **skill** — the procedure Claude follows. Claude Code discovers it at this path. | Claude Code (automatically) |
 | `.claude/skills/spec-driven/README.md` | Human-facing note on what the skill folder contains and how to install it. | You |
@@ -619,6 +638,7 @@ which is which tells you what breaks silently if you skip a step.
 | Every PR watched and merged on green; `main` watched; red `main` fixed first | `docs/process/` + `CLAUDE.md` + PR template |
 | Domain code follows the right rulebook, loading only what's needed | `best-practices/INDEX.md` + `docs/process/` |
 | The always-loaded tier stays lean — budget, an area table instead of a digest, one file per decision with an entry behind every fence | `docs-lint.sh` (local pre-push, **not CI**) + `docs/process/completion-ritual.md` |
+| A push is refused when the commit being pushed fails `docs-lint` | `scripts/hooks/pre-push-gate`, through the `pre-push` wrapper, **only in a clone where a person ran `sh scripts/hooks/install.sh`** (or the queue installer); `git push --no-verify` skips it, in silence, and nothing checks it server-side. Where it is not installed, the reviewer rule that every reviewer runs the repo's gates is what carries it |
 | The always-loaded set is exactly what the router's table names — `CLAUDE.md`'s imports match it row for row, the set is within its byte budget, and no imported file imports anything itself | `docs-lint.sh` (local pre-push) |
 | Every process part is a router row and every row is a file; no stub at the old single-file path | `docs-lint.sh` (local pre-push) |
 | Path-scoped rules and agent files keep their shape — frontmatter at byte 0, globs that match something, a body equal to the template, `model: inherit` | `docs-lint.sh` (local pre-push) |

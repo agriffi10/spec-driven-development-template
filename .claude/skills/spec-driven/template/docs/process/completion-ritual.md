@@ -101,12 +101,14 @@ this way):
   PR, alongside the formatter, linter, type-checker and tests. Keeping it local puts the failure in
   front of the person who caused it, at the moment they can still fix it silently, rather than on a
   shared branch where it reds someone else's unrelated work and becomes a thing to be waived.
-  **State the trade honestly, because this section argues the opposite elsewhere:** a local gate is
-  prose asking a session to run a script, which is the category this section says rots. What carries
-  the mechanism instead is the reviewer rule in `reviewer-contract.md` — *every reviewer runs the repo's gates against
-  the branch* — so the gate is enforced by the review that must happen before a push rather than by
-  a job after it. A project that wants it mechanical as well as local can call it from the pre-push
-  hook `scripts/pr-queue/pre-push` already installs. It holds `CLAUDE.md` to a byte budget and its Key Decisions section to an intro and one area
+  **State the trade honestly, because this section argues the opposite elsewhere:** a local gate that
+  runs only when a session remembers it is prose asking a session to run a script, which is the
+  category this section says rots. So it is mechanical wherever a person has made it so: in a clone
+  where someone ran `sh scripts/hooks/install.sh`, git's `pre-push` hook lints every commit being
+  pushed and refuses the push when the linter fails, still locally and still in front of the person
+  who caused it. Where the gate is not installed, the reviewer rule in `reviewer-contract.md` carries
+  it — *every reviewer runs the repo's gates against the branch* — so the gate is enforced by the
+  review that must happen before a push rather than by a job after it. It holds `CLAUDE.md` to a byte budget and its Key Decisions section to an intro and one area
   table whose rows name the area directories by their titles, in slug order, every row a directory and
   every directory a row; holds every decision to its frontmatter, its **fence** to a length, an entry
   behind every fence and a dated History, newest first (`knowledge-layout.md` → *The decision

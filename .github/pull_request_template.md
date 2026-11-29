@@ -33,6 +33,7 @@
 - [ ] The generated indexes are fresh — `sh scripts/gen-index.sh` leaves no diff (docs-lint checks this)
 - [ ] `sh scripts/pr-queue-test.sh` passes, sweep included (only if you changed the queue or its hook)
 - [ ] `sh scripts/pr-queue/install-test.sh` passes (only if you changed the installer)
+- [ ] `sh scripts/hooks-test.sh` passes, sweep included (only if you changed an installer or anything under `scripts/hooks/`)
 - [ ] Every CI job that *can* run locally was run locally first — this list is a floor, not the set
       (name any job that cannot, rather than ticking it)
 - [ ] Any gate this PR adds ships fixtures asserting its failure text, including a silence case
