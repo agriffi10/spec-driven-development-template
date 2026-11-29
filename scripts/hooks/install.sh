@@ -146,6 +146,13 @@ SDD_REFS
 BLOCK
 }
 
+# hook_block <hook> — the hook's lines from the block's first line through its end line: what a
+# person pasted, to compare with what this installer prints. A block from an earlier revision has a
+# different body (one with no give-back, say) and is stale, whatever its sdd_q= line says.
+hook_block() {
+  awk -v first="$BLOCK_FIRST" 'f == 0 && $0 == first { f = 1 } f { print } f && /^# --- end of the pasted block/ { exit }' "$1" 2>/dev/null
+}
+
 # read_queue <wrapper> — the queue a wrapper of ours names, empty for none. The value is
 # single-quoted in the current and previous generations and was bare before that, so either quote
 # is stripped; the oldest generation named its queue only on its exec line.
@@ -170,21 +177,39 @@ else
     existing_q="$(read_queue "$HOOK")"
   fi
 fi
+# A symbolic link to a file that does not exist is left alone too, but saying so is what helps: it
+# is not a hook to paste into (appending to it creates the target without its executable bit).
+if [ "$hook_state" = foreign ] && [ -L "$HOOK" ] && [ ! -e "$HOOK" ]; then hook_state=dangling; fi
+
+if [ "$hook_state" = dangling ]; then
+  echo "  hook:   $HOOK — LEFT ALONE, it is a symbolic link to a file that does not exist"
+  {
+    echo
+    echo "THE HOOK WAS NOT INSTALLED — $HOOK is a symbolic link to $(readlink "$HOOK" 2>/dev/null), which does not exist."
+    echo "  It was left alone. Remove the link and run this installer again, and it installs the wrapper:"
+    echo "      rm \"$HOOK\""
+    echo "      sh scripts/hooks/install.sh"
+  } >&2
+  exit 3
+fi
 
 if [ "$hook_state" = foreign ]; then
   # What it says about a block already in the hook. This installer has no queue of its own and
   # never sets or clears one, so a block is current when it has exactly one sdd_q= line, whatever
-  # queue that line names, and the block printed below carries that same queue.
+  # queue that line names, and is otherwise the block this installer prints for that queue, line
+  # for line. The block printed below carries that same queue.
   block_verdict=none; block_q=""
   if grep -qxF "$BLOCK_FIRST" "$HOOK" 2>/dev/null; then
     block_n="$(grep -c '^sdd_q=' "$HOOK" 2>/dev/null || true)"
     if [ "$block_n" -eq 1 ]; then
-      block_verdict=current
       block_q="$(sed -n 's/^sdd_q=//p' "$HOOK")"
       block_q="${block_q#\'}"; block_q="${block_q%\'}"
+    fi
+    if [ "$block_n" -eq 1 ] && [ "$(hook_block "$HOOK")" = "$(print_block "$block_q")" ]; then
+      block_verdict=current
     else
       block_verdict=stale
-      if [ "$block_n" -eq 0 ]; then block_names="no queue"; else block_names="more than one queue"; fi
+      if [ "$block_n" -eq 0 ]; then block_names="no queue"; elif [ "$block_n" -gt 1 ]; then block_names="more than one queue"; else block_names="${block_q:-no queue}"; fi
     fi
   fi
   if [ "$block_verdict" = current ]; then
@@ -217,8 +242,8 @@ if [ "$hook_state" = foreign ]; then
   It reads standard input once and gives the same refs back on standard input, so the hook's own
   lines after it read them as git gave them; they are also in $sdd_refs.
   It replaces any line ending in "# PR_QUEUE_WRAPPER" that an earlier installer advised.
-  A hook that already carries this block is current only if its sdd_q= line is the one printed
-  below; otherwise replace the whole block.
+  A hook that already carries this block is current only if it is the block printed below, line
+  for line, its sdd_q= line included; otherwise replace the whole block.
 ADVICE
     fi
     echo

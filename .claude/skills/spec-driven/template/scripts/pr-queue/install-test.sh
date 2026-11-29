@@ -151,10 +151,14 @@ else
 fi
 
 # 6a — a symbolic link at the path whose target does not exist is not this template's wrapper
-#      either: left alone, exit 3, the link untouched.
+#      either: left alone, exit 3, the link untouched. It is not a hook to paste into, so the
+#      installer says what it is and how to install the wrapper, and prints no paste advice.
 d=$(scratch dangling spec/056-x)
 ln -s "$d/nowhere" "$d/.git/hooks/pre-push"
-run dangling-left-alone "$d" "$WORK/q-dangling" 3 @none -- "LEFT ALONE" "THE HOOK WAS NOT INSTALLED"
+run dangling-left-alone "$d" "$WORK/q-dangling" 3 @none -- "LEFT ALONE" "THE HOOK WAS NOT INSTALLED" \
+  "is a symbolic link to $d/nowhere, which does not exist." "Remove the link and run this installer again"
+case "$out" in *"Paste the block below"*) check dangling-no-paste-advice 1 "the installer advised pasting into a dangling link" ;;
+  *) check dangling-no-paste-advice 0 "" ;; esac
 check dangling-link-intact "$([ -L "$d/.git/hooks/pre-push" ] && [ ! -e "$d/.git/hooks/pre-push" ] && [ "$(readlink "$d/.git/hooks/pre-push")" = "$d/nowhere" ]; echo $?)" "the dangling symlink was replaced"
 
 # 6b — a foreign hook to which the line this installer used to advise was added by hand. That line

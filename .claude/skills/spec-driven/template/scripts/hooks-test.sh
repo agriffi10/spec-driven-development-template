@@ -34,8 +34,9 @@
 # sweep goes vacuous. The guard probes after the sweep prove each of those refusals fires.
 #
 # The fixed text (each refusal, each installer's output for each verdict, the wrapper and the block)
-# is asserted byte for byte against fixtures below built from the spec's text, not by phrase, so a
-# dropped line or a lost piece of advice turns a case red without a plant of its own.
+# is asserted byte for byte against fixtures below, not by phrase, so a dropped line or a lost piece
+# of advice turns a case red without a plant of its own. Most of that text is the spec's, verbatim;
+# the rest is installer wording the spec describes without quoting, pinned here (see the fixtures).
 #
 # WHAT THE SWEEP DOES NOT PLANT, and why: edits that change nothing a person or a later script can
 # see. The gate abbreviating an object name by `printf %.7s` instead of `git rev-parse --short` (the
@@ -49,6 +50,9 @@
 # hooks path run from a linked worktree); and, in the wrapper, `top` taken from PWD, the gate run
 # without "$@", or the queue's hook tested with -f instead of -x (a hook runs at the worktree's
 # root, the gate ignores its arguments, and the queue installer always makes its hook executable).
+# Also the gate installer's "exactly one sdd_q= line" test beside its comparison of the whole block:
+# a hook with several such lines never matches the one block the installer prints, so loosening the
+# count changes no verdict.
 #
 # Usage: sh scripts/hooks-test.sh [case-name-substring]
 #   HOOKS_TEST_SRC=<dir>     take hooks/ and pr-queue/ from <dir>, not scripts/ (the sweep uses it)
@@ -223,9 +227,20 @@ extract_block() {
   sed -n "/^# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---\$/,/^# --- end of the pasted block;/p"
 }
 
-# The rest of the golden text: each fixed output, built from the spec's text with the variable parts
-# substituted, and compared byte for byte, so a dropped line, a truncated message or a lost piece of
-# advice turns a case red rather than passing a phrase check.
+# The rest of the golden text: each fixed output, with the variable parts substituted, compared byte
+# for byte, so a dropped line, a truncated message or a lost piece of advice turns a case red rather
+# than passing a phrase check. Two sources, and they are not the same claim:
+#   - the SPEC's text, verbatim: the block, the advice, the wrapper (the Data Model), the three
+#     refusal blocks and the override line (the Interface Contract), the gate installer's install
+#     summary, and the verdict lines "The block in that hook is current.", "... must be replaced
+#     whole ...", "It names:" and "This installer's queue:";
+#   - the INSTALLERS' wording, which the spec describes without quoting and leaves to the builder,
+#     pinned so that a change to it is a deliberate edit here as well: the "THE HOOK WAS NOT
+#     INSTALLED" headlines, the lines "The docs-lint gate does not run for pushes from this clone
+#     ..." and "The queue works, but nothing enforces it ...", the summary line "LEFT ALONE, it is
+#     not ours; its block is current", the current-verdict lines ("The hook at ... was left alone",
+#     "It already runs the docs-lint gate ...", "The block this installer prints, for comparison:")
+#     and the dangling-link text.
 
 # expected_wrapper <queue> — the spec's Data Model, with the queue on its Q= line.
 expected_wrapper() {
@@ -269,8 +284,8 @@ ADVICE_TEXT='  Paste the block below into that hook, before anything in that hoo
   It reads standard input once and gives the same refs back on standard input, so the hook'"'"'s own
   lines after it read them as git gave them; they are also in $sdd_refs.
   It replaces any line ending in "# PR_QUEUE_WRAPPER" that an earlier installer advised.
-  A hook that already carries this block is current only if its sdd_q= line is the one printed
-  below; otherwise replace the whole block.'
+  A hook that already carries this block is current only if it is the block printed below, line
+  for line, its sdd_q= line included; otherwise replace the whole block.'
 
 # expected_gi_installed <hook> <queue> — the gate installer's whole output on success.
 expected_gi_installed() {
@@ -318,11 +333,30 @@ expected_qi_foreign() {
   fi
   printf '\n'; expected_block "$3"
 }
+# expected_gi_dangling <hook> <target> and expected_qi_dangling <hook> <target> — what each says when
+# pre-push is a symbolic link to a file that does not exist (the queue installer's from its headline).
+expected_gi_dangling() {
+  printf '%s\n' "  hook:   $1 — LEFT ALONE, it is a symbolic link to a file that does not exist" '' \
+    "THE HOOK WAS NOT INSTALLED — $1 is a symbolic link to $2, which does not exist." \
+    '  It was left alone. Remove the link and run this installer again, and it installs the wrapper:' \
+    "      rm \"$1\"" '      sh scripts/hooks/install.sh'
+}
+expected_qi_dangling() {
+  printf '%s\n' "⚠️  THE HOOK WAS NOT INSTALLED — $1 is a symbolic link to $2, which does not exist." \
+    '   It was left alone. Remove the link and run this installer again, and it installs the wrapper:' \
+    "       rm \"$1\"" '       sh scripts/pr-queue/install.sh'
+}
+# old_block <queue> — the block as the commit before the give-back printed it: the same first line
+# and sdd_q= line, the body without the give-back, and the earlier end line.
+old_block() {
+  expected_block "$1" | sed -e '/^\[ -z "\$sdd_refs" \] || exec 0<<SDD_REFS$/,/^SDD_REFS$/d' \
+    -e 's/^# --- end of the pasted block;.*/# --- end of the pasted block; the pushed refs are in $sdd_refs ---/'
+}
 # qi_foreign_part — that text, taken from the queue installer's output in $out.
 qi_foreign_part() { printf '%s\n' "$out" | awk '/THE HOOK WAS NOT INSTALLED — |^The hook at / { f = 1 } f'; }
 # out_is <expected text> <what> — $out is that text exactly; qi_is the same for the queue's part.
-out_is() { [ "$out" = "$1" ] || note_fail "$2 is not the spec's text, byte for byte"; }
-qi_is()  { [ "$(qi_foreign_part)" = "$1" ] || note_fail "$2 is not the spec's text, byte for byte"; }
+out_is() { [ "$out" = "$1" ] || note_fail "$2 is not the expected text, byte for byte"; }
+qi_is()  { [ "$(qi_foreign_part)" = "$1" ] || note_fail "$2 is not the expected text, byte for byte"; }
 
 # stub <mode> [arg] — scripts/docs-lint.sh in the case's repo, standing in for the real linter.
 #   std            fails, printing "FAIL  <path> is present", for every file named bad-*
@@ -1078,7 +1112,8 @@ fi
 if run install-dangling-symlink; then
   begin install-dangling-symlink; new_repo; ln -s "$D/nowhere" "$(HOOKF)"
   run_installer gate; exit_is 3
-  out_is "$(expected_gi_foreign "$(HOOKF)" none '')" "the output for a dangling symlink"
+  out_is "$(expected_gi_dangling "$(HOOKF)" "$D/nowhere")" "the output for a dangling symlink"
+  lacks "Paste the block below"
   if [ ! -L "$(HOOKF)" ] || [ -e "$(HOOKF)" ] || [ "$(readlink "$(HOOKF)")" != "$D/nowhere" ]; then
     note_fail "the dangling symlink was changed"
   fi
@@ -1305,6 +1340,7 @@ if run block-current; then
   run_installer queue
   exit_is 3; has "$CURRENT"; lacks "must be replaced"; lacks "nothing is enforced"; lacks "nothing enforces it"
   lacks "THE HOOK WAS NOT INSTALLED"; lacks "Paste the block below"
+  has "  hook:      $(HOOKF) — LEFT ALONE, it is not ours; its block is current"
   qi_is "$(expected_qi_foreign "$(HOOKF)" current "$QD")" "the verdict on a current block"
   finish
 fi
@@ -1329,8 +1365,10 @@ fi
 # installer's. It is left alone, not replaced.
 if run queue-dangling-symlink; then
   begin queue-dangling-symlink; new_repo; ln -s "$D/nowhere" "$(HOOKF)"
-  run_installer queue; exit_is 3; has "LEFT ALONE"
-  qi_is "$(expected_qi_foreign "$(HOOKF)" none "$(qdir)")" "the output for a dangling symlink"
+  run_installer queue; exit_is 3
+  has "  hook:      $(HOOKF) — LEFT ALONE, it is a symbolic link to a file that does not exist"
+  qi_is "$(expected_qi_dangling "$(HOOKF)" "$D/nowhere")" "the output for a dangling symlink"
+  lacks "Paste the block below"
   if [ ! -L "$(HOOKF)" ] || [ -e "$(HOOKF)" ] || [ "$(readlink "$(HOOKF)")" != "$D/nowhere" ]; then
     note_fail "the dangling symlink was changed"
   fi
@@ -1373,6 +1411,33 @@ if run block-gives-refs-back; then
   set -e
   [ "$hrc" = 0 ] || note_fail "the hook run directly with an unterminated line exited $hrc"
   [ "$(cat "$D/own-count" 2>/dev/null)" = 1 ] || note_fail "with an unterminated line, the hook's own line read $(cat "$D/own-count" 2>/dev/null) ref line(s), wanted 1"
+  finish
+fi
+
+# The gate installer's current verdict for a block with no queue: the path a gate-only clone takes
+# when a person re-runs the installer after pasting the block it printed.
+if run block-gate-current-empty; then
+  begin block-gate-current-empty; new_repo
+  { echo '#!/bin/sh'; expected_block ''; echo 'exit 0'; } > "$(HOOKF)"; chmod +x "$(HOOKF)"
+  run_installer gate; exit_is 3; has "$CURRENT"
+  out_is "$(expected_gi_foreign "$(HOOKF)" current '')" "the verdict on a current block with no queue"
+  finish
+fi
+
+# A block from the commit before the give-back, with git-lfs's line after it: its first line and its
+# sdd_q= line are a current block's, but its body is not, and its git-lfs line would read nothing.
+# Each installer calls it stale and prints the block and the advice to replace it.
+if run block-old-body; then
+  begin block-old-body; new_repo; QD="$(qdir)"
+  { echo '#!/bin/sh'; old_block ''; echo 'git lfs pre-push "$@"'; } > "$(HOOKF)"; chmod +x "$(HOOKF)"; cp "$(HOOKF)" "$D/orig"
+  [ "$(old_block '' | wc -l | tr -d ' ')" = 13 ] || note_fail "precondition: the earlier block is not 13 lines"
+  run_installer gate; exit_is 3; lacks "$CURRENT"
+  out_is "$(expected_gi_foreign "$(HOOKF)" stale '' 'no queue')" "the gate installer's verdict on an earlier block"
+  same_file "$D/orig" "$(HOOKF)" "the gate installer changed the hook"
+  { echo '#!/bin/sh'; old_block "$QD"; echo 'git lfs pre-push "$@"'; } > "$(HOOKF)"; cp "$(HOOKF)" "$D/orig"
+  run_installer queue; exit_is 3; lacks "$CURRENT"
+  qi_is "$(expected_qi_foreign "$(HOOKF)" stale "$QD" "$QD")" "the queue installer's verdict on an earlier block"
+  same_file "$D/orig" "$(HOOKF)" "the queue installer changed the hook"
   finish
 fi
 
@@ -1462,7 +1527,7 @@ echo "hooks-test: $pass passed, $fail failed."
 # the run. Every unfiltered run is held to it; a filtered run only with HOOKS_TEST_FLOOR=1, which
 # is how the floor's own probe below shows it fires. When cases are added, re-derive it to two
 # below the new count rather than leaving it to go stale under a growing corpus.
-CASES_MIN=77
+CASES_MIN=79
 if { [ -z "$FILTER" ] || [ -n "${HOOKS_TEST_FLOOR:-}" ]; } && [ "$((pass + fail))" -lt "$CASES_MIN" ]; then
   echo "hooks-test: only $((pass + fail)) case(s) ran, against a floor of $CASES_MIN. The corpus has shrunk"
   echo "or gone missing; if cases were removed on purpose, lower CASES_MIN in the same change."
@@ -1622,7 +1687,7 @@ plant gi-usage              logic $GI 's#^\[ "\$\#" -eq 0 \] || usage$#:#' insta
 
 # The queue installer.
 plant qi-foreign-anywhere   logic $QI 's#^  if sed -n .2p. "\$HOOK" 2>/dev/null | grep -q .^\# PR_QUEUE_WRAPPER.; then$#  if grep -q PR_QUEUE_WRAPPER "$HOOK" 2>/dev/null; then#' queue-foreign-hand-marked
-plant qi-block-compare      logic $QI 's#^  if \[ "\$block_n" -eq 1 \] && \[ "\$block_line" = "sdd_q=.\$Q." \]; then$#  if true; then#' block-stale
+plant qi-block-compare      logic $QI 's#^  if \[ "\$block_n" -eq 1 \] && \[ "\$block_line" = "sdd_q=.\$Q." \] && .*; then$#  if true; then#' block-stale
 plant qi-different-queue    logic $QI 's#^    if \[ -n "\$existing_q" \] && \[ "\$existing_q" != "\$Q" \]; then$#    if false; then#' compose-different-queue
 plant qi-current-quiet      logic $QI 's#^if \[ "\$block_verdict" != current \]; then unenforced=1; fi$#if true; then unenforced=1; fi#' block-current
 plant qi-dangling           logic $QI 's#^if \[ "\$hook_status" = installed \] && { \[ -e "\$HOOK" \] || \[ -L "\$HOOK" \]; }; then$#if [ "$hook_status" = installed ] \&\& [ -e "$HOOK" ]; then#' queue-dangling-symlink
@@ -1643,10 +1708,15 @@ plant scratch-umask         logic $G 's#(umask 077; mkdir "\$d"#(mkdir "$d"#'   
 plant tmpdir-absolute       logic $G 's#^    case "\$base" in /\*) ;; \*) base="\$PWD/\$base" ;; esac$#    :#'                        gate-relative-tmpdir
 plant wrapper-gate-mode     wrapper $GI 's#^if \[ -n "\$top" \] && \[ -f "\$top/\$GATE" \]; then$#if [ -n "$top" ] \&\& [ -x "$top/$GATE" ]; then#' gate-mode-bit-lost
 plant wrapper-gate-run-sh   wrapper $GI 's#^  printf .%s\\n. "\$refs" | sh "\$top/\$GATE" "\$@" || rc=1$#  printf "%s\\n" "$refs" | "$top/$GATE" "$@" || rc=1#' gate-mode-bit-lost
-plant gi-stale-names        logic $GI 's#if \[ "\$block_n" -eq 0 \]; then block_names="no queue"; else block_names="more than one queue"; fi#block_names="no queue"#' install-block-stale
-plant gi-block-count        logic $GI 's#^    if \[ "\$block_n" -eq 1 \]; then$#    if [ "$block_n" -ge 1 ]; then#'                 install-block-stale
+plant gi-stale-names        logic $GI 's#block_names="more than one queue"#block_names="no queue"#'                          install-block-stale
 plant gi-dangling           logic $GI 's#^if \[ ! -e "\$HOOK" \] && \[ ! -L "\$HOOK" \]; then$#if [ ! -e "$HOOK" ]; then#'             install-dangling-symlink
 plant gi-block-gives-back   block $GI 's#^\[ -z "\$sdd_refs" \] || exec 0<<SDD_REFS$#[ -z "$sdd_refs" ] || : 0<<SDD_REFS#'          block-gives-refs-back
+plant gi-block-body         logic $GI 's#^    if \[ "\$block_n" -eq 1 \] && \[ "\$(hook_block "\$HOOK")" = "\$(print_block "\$block_q")" \]; then$#    if [ "$block_n" -eq 1 ]; then#' block-old-body
+plant qi-block-body         logic $QI 's# && \[ "\$(hook_block "\$HOOK")" = "\$(print_block "\$Q")" \]; then$#; then#'          block-old-body
+plant gi-current-empty-text logic $GI 's#^        echo "  It already runs the docs-lint gate through the pasted block."$#        :#'   block-gate-current-empty
+plant qi-current-summary    logic $QI 's#LEFT ALONE, it is not ours; its block is current"#LEFT ALONE"#'                 block-current
+plant gi-dangling-text      logic $GI 's#^if \[ "\$hook_state" = foreign \] && \[ -L "\$HOOK" \] && \[ ! -e "\$HOOK" \]; then hook_state=dangling; fi$#:#' install-dangling-symlink
+plant qi-dangling-text      logic $QI 's#^if \[ "\$hook_status" = blocked \] && \[ -L "\$HOOK" \] && \[ ! -e "\$HOOK" \]; then hook_status=dangling; fi$#:#' queue-dangling-symlink
 plant gi-current-quiet      logic $GI 's#^    if \[ "\$block_verdict" = current \]; then$#    if false; then#'                          block-gate-keeps-queue
 
 echo "----"

@@ -397,7 +397,10 @@ examined here. A wrapper of any generation that does not carry the marker on its
 treated as foreign and left alone, which is the safe direction: nothing is overwritten, and the
 installer says what to do by hand. A symbolic link at the path whose target does not exist is
 foreign by the same rule, to both installers: it is not this template's wrapper, and nothing records
-a reason to replace one.
+a reason to replace one. It is not a hook to paste into either, since appending to it creates the
+target without its executable bit, so for it each installer prints no block and no paste advice: it
+says that `pre-push` is a symbolic link to a file that does not exist, that it was left alone, and
+that removing the link and running the installer again installs the wrapper. It exits 3.
 
 For a foreign hook, the installer prints the block under *API / Interface Contract*, *The block for a
 hook of your own*, with advice that says where it goes (FR-004).
@@ -485,14 +488,19 @@ that makes it run a queue's hook, so a block pasted with an empty queue, in a cl
 later installed, runs the gate and enforces no queue, and no push says so. Each installer therefore
 looks at a foreign hook before it prints anything: the hook **carries the block** when one of its
 lines is exactly the block's first line. For a hook that carries it, the installer reads the hook's
-lines beginning `sdd_q=` and says one of two things, each with fixed text:
+lines beginning `sdd_q=`, and the hook's lines from the block's first line through its end line (the
+line beginning `# --- end of the pasted block`), and says one of two things, each with fixed text.
+A block whose body differs from the block the installer prints, one pasted from an earlier revision
+with no give-back, say, is never current, whatever its `sdd_q=` line names:
 
-- The queue installer says the block **is current** when the hook has exactly one such line and it is
-  `sdd_q='<its queue directory>'`, and otherwise that it **must be replaced whole** with the block
-  printed below, naming the queue the hook's block names and its own.
+- The queue installer says the block **is current** when the hook has exactly one such line, it is
+  `sdd_q='<its queue directory>'`, and the hook's lines from the block's first line through its end
+  line are the block it would print, line for line; otherwise it says the block **must be replaced
+  whole** with the block printed below, naming the queue the hook's block names and its own.
 - The gate installer has no queue of its own and never sets or clears one (it is the same rule as for
   a wrapper), so it says the block is current when the hook has exactly one such line, whatever queue
-  it names, and that it must be replaced whole when the hook has none or several.
+  it names, and the hook's lines from the block's first line through its end line are the block it
+  would print for that queue, line for line; and that it must be replaced whole otherwise.
 
 The block an installer prints carries the queue that installer stands for: the queue installer's own
 directory; for the gate installer, the queue the hook's block already names, or an empty queue when
@@ -980,8 +988,8 @@ The advice printed with it, each sentence identified by the quoted text:
   It reads standard input once and gives the same refs back on standard input, so the hook's own
   lines after it read them as git gave them; they are also in $sdd_refs.
   It replaces any line ending in "# PR_QUEUE_WRAPPER" that an earlier installer advised.
-  A hook that already carries this block is current only if its sdd_q= line is the one printed
-  below; otherwise replace the whole block.
+  A hook that already carries this block is current only if it is the block printed below, line
+  for line, its sdd_q= line included; otherwise replace the whole block.
 ```
 
 What an installer says about a block already in the hook, before the advice, each line identified by
