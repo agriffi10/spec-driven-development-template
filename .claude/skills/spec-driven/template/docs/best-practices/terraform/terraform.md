@@ -57,6 +57,15 @@ sources:
   - id: tf-tests
     resource: https://developer.hashicorp.com/terraform/language/tests
     title: Tests
+  - id: tf-changelog-1-10
+    resource: https://github.com/hashicorp/terraform/blob/v1.10/CHANGELOG.md
+    title: Terraform v1.10 CHANGELOG
+  - id: tf-changelog-1-11
+    resource: https://github.com/hashicorp/terraform/blob/v1.11/CHANGELOG.md
+    title: Terraform v1.11 CHANGELOG
+  - id: tf-changelog-1-15
+    resource: https://github.com/hashicorp/terraform/blob/v1.15/CHANGELOG.md
+    title: Terraform v1.15 CHANGELOG
 stale_after: 2027-12-11T00:00:00Z
 ---
 # Terraform Best Practices — Agent Reference
@@ -133,7 +142,7 @@ stale_after: 2027-12-11T00:00:00Z
 - ✅ Expose a variable only for a value that changes between deployments. Variables for everything make the configuration harder to read.[^tf-style]
 - ✅ Prefer a precise type over `any`: with no `type`, a variable accepts any value.[^tf-variable-block] For a structured input, use an `object({...})` naming only the attributes the module needs (§7).[^tf-module-composition]
 - ✅ `nullable` defaults to `true`, which lets a caller pass `null` and **override the default**. Set `nullable = false` on any variable for which null is never a valid value.[^tf-variable-block]
-- ✅ Give every output a `description`, and a `type` constraint where the project's pinned Terraform accepts one; order `type`, `description`, `value`, `sensitive`.[^tf-style][^tf-output-block]
+- ✅ Give every output a `description`, and a `type` constraint (v1.15+); order `type`, `description`, `value`, `sensitive`.[^tf-style][^tf-output-block][^tf-changelog-1-15] Below v1.15 an output takes no `type` — omit it.
 - ✅ Use `locals` sparingly. A local used in several files goes in `locals.tf`; otherwise at the top of the file that uses it.[^tf-style]
 - ✅ Root-module values, highest precedence first: `-var`/`-var-file` (and HCP Terraform variables), `*.auto.tfvars` in lexical order, `terraform.tfvars.json`, `terraform.tfvars`, `TF_VAR_*` environment variables, then the `default`. Use a variable definition file rather than flags or environment variables for complex values.[^tf-variables]
 - 🔴 Never commit a `.tfvars` file that carries a secret (§14).[^tf-variables]
@@ -161,7 +170,7 @@ stale_after: 2027-12-11T00:00:00Z
 - 🔴 No module that detects whether an object exists and creates it if not. Accept the object as an input (an `object` type with only the attributes needed) and let the caller pass a managed resource or a data source.[^tf-module-composition]
 - ✅ Document what a module assumes and guarantees, and enforce it with `validation` and `precondition` blocks (§11).[^tf-module-composition]
 - ✅ Standard structure for a reusable module[^tf-module-structure]:
-  - `README.md`, `main.tf`, `variables.tf`, `outputs.tf` at the root — even if empty — and a `LICENSE` for anything shared.
+  - `main.tf`, `variables.tf` and `outputs.tf` at the root, even if empty, plus a `README.md` — and always a `LICENSE`, even one that is not open source.
   - Every variable and output carries a one- or two-sentence description.
   - Nested modules under `modules/`, called with relative paths (`./modules/consul-cluster`). A nested module with a README is for external use; one without is internal.
   - Examples under `examples/`, whose `source` is the address an external caller would use, not a relative path.
@@ -177,13 +186,13 @@ stale_after: 2027-12-11T00:00:00Z
 ## §9 State
 - ✅ **Use remote state** for anything more than one person or pipeline touches. Local state is a plaintext file on disk, and with it only one person can run Terraform at a time.[^tf-remote-state][^tf-sensitive]
 - ✅ Treat state as a secret: store it remotely, encrypted at rest, behind access controls, with audit logging of access.[^tf-sensitive]
-- ✅ Use a backend that **locks**. 🔴 Never pass `-lock=false`. Use `terraform force-unlock <LOCK_ID>` only to release your own lock after automatic unlocking failed.[^tf-state-locking]
+- ✅ Use a backend that **locks**. 🔴 Don't pass `-lock=false` — HashiCorp does not recommend it. Use `terraform force-unlock <LOCK_ID>` only to release your own lock after automatic unlocking failed.[^tf-state-locking]
 - ✅ Avoid sharing whole state files between configurations; read another configuration's values through provider data sources (or `tfe_outputs` on HCP Terraform).[^tf-style]
-- ✅ **S3 backend**[^tf-backend-s3]:
-  - Locking is opt-in: set `use_lockfile = true` (S3-native locking; it defaults to `false`).
-  - 🔴 DynamoDB-based locking (`dynamodb_table`) is **deprecated** — don't add it to a new backend. During a migration, both may be set at once.
-  - Set `encrypt = true`, and enable versioning on the bucket.
-  - Supply credentials through environment variables. Credentials hard-coded or passed with `-backend-config` are written to the `.terraform` directory and to plan files.
+- ✅ **S3 backend:**
+  - Locking is opt-in: set `use_lockfile = true` (S3-native locking; it defaults to `false`).[^tf-backend-s3] It first shipped in v1.10 and became generally available in v1.11.[^tf-changelog-1-10][^tf-changelog-1-11]
+  - 🔴 On v1.11+, DynamoDB-based locking (`dynamodb_table`) is **deprecated** — don't add it to a new backend; during a migration, both may be set at once.[^tf-backend-s3][^tf-changelog-1-11] Below v1.10, `dynamodb_table` is the only S3 locking there is — use it rather than run unlocked.[^tf-changelog-1-10]
+  - Set `encrypt = true`, and enable versioning on the bucket.[^tf-backend-s3]
+  - Supply credentials through environment variables. Credentials hard-coded or passed with `-backend-config` are written to the `.terraform` directory and to plan files.[^tf-backend-s3]
 
 ## §10 Secrets & sensitive values
 - ✅ `sensitive = true` (v0.15+) on a variable or output **only redacts** it from CLI output and the HCP Terraform UI; expressions that use it are redacted too.[^tf-sensitive]
@@ -191,8 +200,8 @@ stale_after: 2027-12-11T00:00:00Z
 - ✅ To keep a secret **out of state and plan**, mark the variable (or child-module output) `ephemeral = true` (v1.10+), together with `sensitive = true`.[^tf-sensitive]
   - An ephemeral value may be referenced only from locals, other ephemeral variables, ephemeral child-module outputs, write-only arguments, `ephemeral` blocks, provider configuration, and provisioner and connection blocks.
   - 🔴 A **root** module output cannot be ephemeral.
-- ✅ Generate or fetch a secret with an `ephemeral` resource block (v1.10+), and pass it to a **write-only argument** (v1.11+) — named with a `_wo` suffix, e.g. `password_wo` — which is never stored in state or plan.[^tf-sensitive][^tf-write-only]
-- ✅ Terraform cannot see a write-only value change. To push a new value, **increment** its paired `_wo_version` argument.[^tf-write-only]
+- ✅ Generate or fetch a secret with an `ephemeral` resource block (v1.10+), and pass it to a **write-only argument** (v1.11+), which is never stored in state or plan. Write-only arguments are conventionally suffixed `_wo` (the AWS provider's `password_wo`), but the names are provider-specific.[^tf-sensitive][^tf-write-only]
+- ✅ Terraform cannot see a write-only value change. To push a new value, **increment** its paired version argument (e.g. `password_wo_version`).[^tf-write-only]
 - ✅ Ephemeral resources and write-only arguments are provider-specific — check the provider's registry page before designing on one.[^tf-sensitive]
 - ✅ Provider credentials come from provider-specific environment variables, dynamic provider credentials, or a secrets manager — never long-lived static credentials in code. A value read from a secrets manager through an ordinary data source still lands in state in plaintext.[^tf-style]
 
@@ -230,7 +239,7 @@ Each mechanism has a job; pick by what fails and when[^tf-validate]:
 - ✅ `main` is the source of truth for every environment; work on short-lived branches merged by pull request.[^tf-style]
 - ✅ **One state per environment.** Without HCP Terraform, use a directory per environment (`dev`, `staging`, `prod`), each with its own `backend.tf` and `variables.tf`, calling shared local modules. With HCP Terraform, use a workspace per environment, and split a large codebase across several workspaces to keep state small.[^tf-style]
 - ✅ Keep infrastructure configuration apart from module code; give a widely shared module its own repository so it is versioned on its own. Group configuration into repositories of related resources to limit the blast radius of a failure. A monorepo works only if CI plans just the directories that changed.[^tf-style]
-- ✅ Read the plan before every apply, and apply the plan that was reviewed — a saved plan file, never committed.
+- ✅ Read the plan before every apply, and apply the plan that was reviewed — a saved plan file, never committed. (This one is the template's own rule, not a HashiCorp citation.)
 
 ---
 
@@ -254,3 +263,6 @@ Each mechanism has a job; pick by what fails and when[^tf-validate]:
 [^tf-refactoring]: Refactor modules
 [^tf-import]: Import resources overview
 [^tf-tests]: Tests
+[^tf-changelog-1-10]: Terraform v1.10 CHANGELOG
+[^tf-changelog-1-11]: Terraform v1.11 CHANGELOG
+[^tf-changelog-1-15]: Terraform v1.15 CHANGELOG

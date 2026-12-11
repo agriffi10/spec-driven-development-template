@@ -168,7 +168,7 @@ stale_after: 2027-12-11T00:00:00Z
 - ✅ BuildKit (v0.11+) attaches a minimal **provenance** attestation by default. Opt in to an **SBOM** with `--sbom=true` and to full provenance with `--provenance=mode=max` when the image ships to others.[^docker-attestations][^docker-variables]
 - 🔴 `--provenance=mode=max` records build arguments — one more reason no secret goes in an `ARG` (§6).[^dockerfile-ref]
 - ✅ Attestations need a builder that supports them: the `docker` driver only with the containerd image store; `docker-container`, `kubernetes` and `remote` drivers always.[^docker-attestations]
-- ✅ CI builders are ephemeral — share the cache through an external backend (`--cache-to type=registry,ref=<repo>:buildcache,mode=max` and `--cache-from` the same ref).[^docker-cache]
+- ✅ CI builders are ephemeral — share the cache through an external backend: `--cache-to` and `--cache-from` on `docker buildx build`, or in GitHub Actions the `cache-to` / `cache-from` inputs of `docker/build-push-action` (e.g. `type=registry,ref=<repo>:buildcache,mode=max`).[^docker-cache]
 
 ## §12 Compose
 - ✅ Keep production differences in an override file (`compose.production.yaml`) that lists only what changes, applied with `docker compose -f compose.yaml -f compose.production.yaml up -d`.[^compose-production]
