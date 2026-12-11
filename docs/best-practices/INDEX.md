@@ -13,6 +13,8 @@ screen.
 | Web accessibility (WCAG 2.2) | `accessibility/accessibility.md` | building or auditing any user-facing UI — markup, forms, keyboard/focus, color, ARIA |
 | AWS Lambda (Python; event-driven, Step Function / Pipe / Cognito triggers) | `lambdas/lambdas.md` | writing, refactoring, or decomposing any Lambda function or its Step Function orchestration / IAM |
 | Python (3.12; language style for Lambda source + layers) | `python/python.md` | writing or refactoring any Python — style, naming, types, exceptions, docstrings (layer over `lambdas.md` for Lambda *shape*) |
+| Terraform (1.x; HCL configuration, modules, state) | `terraform/terraform.md` | writing or refactoring any Terraform — resources, variables, modules, providers, versions, state, secrets, tests |
+| Docker (Dockerfiles, images, Compose) | `docker/docker.md` | writing or reviewing a Dockerfile, `.dockerignore`, image build or Compose file |
 
 ## How to use
 
