@@ -158,7 +158,7 @@ This section is for **root modules**. A reusable module configures no providers 
 
 - ✅ Define every provider configuration in one file, always including a **default** (un-aliased) configuration, defined first.[^tf-style]
 - ✅ In an aliased provider block, `alias` is the first argument. Select an instance with the `provider` meta-argument on a resource and the `providers` meta-argument on a module call.[^tf-style]
-- 🔴 **No `provider` block in a module meant to be called by others.** It declares what it needs in `required_providers` (a `>=` minimum, §6), declares any extra configuration names with `configuration_aliases`, and receives aliased configurations from the caller's `providers = { … }` map — they are never inherited automatically. A module that contains provider configurations cannot be called with `count`, `for_each` or `depends_on`.[^tf-module-providers]
+- 🔴 **No `provider` block in a module meant to be called by others** (its `examples/` and its `.tftest.hcl` files are callers, and may configure providers). It declares what it needs in `required_providers` (a `>=` minimum, §6), declares any extra configuration names with `configuration_aliases`, and receives aliased configurations from the caller's `providers = { … }` map — they are never inherited automatically. A module that contains provider configurations cannot be called with `count`, `for_each` or `depends_on`.[^tf-module-providers]
 - 🔴 Never put credentials in a provider block. Supply them through the provider's environment variables, dynamic provider credentials, or a secrets manager (§10).[^tf-style]
 
 ## §6 Version pinning & the lock file
@@ -201,7 +201,7 @@ This section is for **root modules**. A reusable module configures no providers 
   - Locking is opt-in: set `use_lockfile = true` (S3-native locking; it defaults to `false`).[^tf-backend-s3] It first shipped in v1.10 and became generally available in v1.11.[^tf-changelog-1-10][^tf-changelog-1-11]
   - Pick by the floor (see *How to use*):
     - **v1.11+:** `use_lockfile = true` alone. 🔴 DynamoDB-based locking (`dynamodb_table`) is **deprecated** — don't add it to a new backend; during a migration, both may be set at once.[^tf-backend-s3][^tf-changelog-1-11]
-    - **v1.10:** S3-native locking exists but is not yet generally available — set both `use_lockfile = true` and `dynamodb_table`; locks are then taken from both.[^tf-changelog-1-10]
+    - **v1.10:** S3-native locking exists but became generally available only in v1.11[^tf-changelog-1-11]; with both set, locks are taken from both sources.[^tf-changelog-1-10] Set both `use_lockfile = true` and `dynamodb_table` (the template's own recommendation).
     - **Below v1.10:** `dynamodb_table` is the only S3 locking there is — use it rather than run unlocked.[^tf-changelog-1-10]
   - Set `encrypt = true`, and enable versioning on the bucket.[^tf-backend-s3]
   - Supply credentials through environment variables. Credentials hard-coded or passed with `-backend-config` are written to the `.terraform` directory and to plan files.[^tf-backend-s3]

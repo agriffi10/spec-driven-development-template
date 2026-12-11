@@ -118,7 +118,7 @@ stale_after: 2027-12-11T00:00:00Z
 
 - ✅ Sort multi-line package lists alphanumerically, one per line — fewer duplicates, easier review.[^docker-best-practices] Remove `/var/lib/apt/lists/*` in the same `RUN`. Official Debian and Ubuntu images already run `apt-get clean`.[^docker-best-practices] That `rm` pattern and an apt cache mount (next bullets) are **alternatives** — 🔴 don't combine them; deleting the lists inside the mount empties the cache.
 - ✅ Pin a package version (`package-foo=1.3.*`) when an unexpected upgrade would break the build.[^docker-best-practices]
-- ✅ Use a **cache mount** for package-manager caches so rebuilds download only what changed: `RUN --mount=type=cache,target=/root/.npm npm install` (Dockerfile 1.2+ for `RUN --mount`). The target is the cache directory of the user running the step — `/root/...` assumes root (§9).[^docker-cache][^dockerfile-ref]
+- ✅ Use a **cache mount** for package-manager caches so rebuilds download only what changed: `RUN --mount=type=cache,target=/root/.npm npm install` (Dockerfile 1.2+ for `RUN --mount`). The target is the cache directory of the user running the step — `/root/...` assumes root. A cache mount is created owned by root (uid and gid 0), so a step running as another user also needs `uid=`/`gid=` on the mount; placing installs before `USER` (§9) avoids that.[^docker-cache][^dockerfile-ref]
 - ✅ For apt, mount both `/var/cache/apt` and `/var/lib/apt` with `sharing=locked` (apt needs exclusive access), and first remove `/etc/apt/apt.conf.d/docker-clean` and set `Keep-Downloaded-Packages "true"`, as the Dockerfile reference's apt example does.[^dockerfile-ref][^docker-cache] Without those two lines the image's own apt config discards the downloaded packages and the mount caches little.
 - ✅ Use a **bind mount** for files a `RUN` needs only transiently, instead of `COPY`ing them into a layer: `RUN --mount=type=bind,source=requirements.txt,target=/tmp/requirements.txt pip install --requirement /tmp/requirements.txt`. Bind-mounted files never persist in the image.[^docker-best-practices][^docker-cache]
 - ✅ Use here-documents (`RUN <<EOF` … `EOF`) for multi-command steps rather than long `&&` chains.[^docker-best-practices]
@@ -153,17 +153,19 @@ stale_after: 2027-12-11T00:00:00Z
 
 ## §9 Users & runtime security
 - ✅ **Run as a non-root user** whenever the service allows: create the user and group with an explicit UID/GID, then switch to it with `USER`. Explicit IDs keep them stable across rebuilds.[^docker-best-practices]
-- ✅ **Where it goes:** create the user in the **final** stage (a user made in a build stage does not exist in the next `FROM`), and put `USER` after every step that needs root — package installs included — just before `ENTRYPOINT`/`CMD`. Give the user ownership of any path the process writes (`COPY --chown=app:app …`), and a home directory (`useradd -m`, or set `HOME`) if its tools write caches there.
+- ✅ **Where it goes:** create the user in the **final** stage (a user made in a build stage does not exist in the next `FROM`), and put `USER` after every step that needs root — package installs included — just before `ENTRYPOINT`/`CMD`. Leave the code root-owned so the process cannot rewrite it; give the user ownership only of the paths it writes (`RUN mkdir /app/data && chown app:app /app/data`), and a home directory (`useradd -m`, or set `HOME`) if its tools write caches there.
 
   ```dockerfile
-  FROM python:3.12-slim
+  FROM python:3.12-slim@sha256:<digest>
   RUN groupadd -r -g 10001 app && useradd --no-log-init -r -m -u 10001 -g app app
   WORKDIR /app
-  COPY --chown=app:app . .
+  COPY . .
+  RUN mkdir /app/data && chown app:app /app/data
   USER app
   CMD ["python", "-m", "app"]
   ```
 
+- ✅ A **distroless** final stage cannot run `useradd`: copy the user's `/etc/passwd` and `/etc/group` entries from a build stage, or switch to a non-root user the base image documents.
 - ✅ Pass `--no-log-init` to `useradd` (a large UID can otherwise exhaust disk). Give the user a primary group — without one the process runs with the `root` group.[^docker-best-practices][^dockerfile-ref]
 - 🔴 No `sudo` in images (unpredictable TTY and signal forwarding); if something must start as root and drop privileges, use a tool such as `gosu`. Don't toggle `USER` back and forth.[^docker-best-practices]
 - ✅ Drop every Linux capability the container does not explicitly need; add capabilities only with a stated reason.[^docker-engine-security]
@@ -178,7 +180,7 @@ stale_after: 2027-12-11T00:00:00Z
 
 ## §11 CI, provenance & SBOM
 - ✅ Build, tag and test the image in CI on every pull request.[^docker-best-practices]
-- ✅ **AWS Lambda images are the exception to this section:** AWS requires `--provenance=false` for an image Lambda will run, and an explicit `--platform linux/amd64` (or `linux/arm64`) matching the function's architecture. Lambda also runs the container as its own least-privileged user, so §9's `USER` is not needed there.[^aws-lambda-python-image]
+- ✅ **AWS Lambda images are the exception to the attestation defaults below:** AWS requires `--provenance=false` for an image Lambda will run — so no `--sbom` either — and recommends an explicit `--platform linux/amd64` (or `linux/arm64`) matching the function's architecture. Lambda also runs the container as its own least-privileged user, so §9's `USER` is not needed there.[^aws-lambda-python-image]
 - ✅ Everywhere else: BuildKit (v0.11+) attaches a minimal **provenance** attestation by default. Opt in to an **SBOM** with `--sbom=true` and to full provenance with `--provenance=mode=max` when the image ships to others.[^docker-attestations][^docker-variables]
 - 🔴 `--provenance=mode=max` records build arguments — one more reason no secret goes in an `ARG` (§6).[^dockerfile-ref]
 - ✅ Attestations need a builder that supports them: the `docker` driver only with the containerd image store; `docker-container`, `kubernetes` and `remote` drivers always.[^docker-attestations]
