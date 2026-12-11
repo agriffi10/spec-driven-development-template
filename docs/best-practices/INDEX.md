@@ -19,7 +19,7 @@ screen.
 ## How to use
 
 1. Match your task to a **Domain** row above.
-2. Open that doc and use its **own index** (the React Index, the a11y Task Index) to pick the section
+2. Open that doc and use its **own index** (every rulebook opens with one) to pick the section
    IDs you need — read only those.
 3. If a rule conflicts with existing code, follow the rule and **flag the conflict** (unless the user
    says otherwise).
@@ -30,7 +30,7 @@ the whole files.
 ## Adding a new domain
 
 - One file per domain at `best-practices/<domain>/<domain>.md`, written as a token-efficient agent
-  reference: a short "how to use" + an internal index + imperative ✅/🔴 rules (match the existing two).
+  reference: a short "how to use" + an internal index + imperative ✅/🔴 rules (match the existing ones).
 - It opens with frontmatter — `type: Rulebook`, `title`, `description`, its `sources` and a
   `stale_after` date — and a rule resting on a version-specific fact carries a footnote naming its
   source. Every source is fetched and read before it is cited. `docs/process/knowledge-layout.md`

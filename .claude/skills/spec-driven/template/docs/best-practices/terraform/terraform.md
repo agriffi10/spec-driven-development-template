@@ -57,6 +57,12 @@ sources:
   - id: tf-tests
     resource: https://developer.hashicorp.com/terraform/language/tests
     title: Tests
+  - id: tf-module-providers
+    resource: https://developer.hashicorp.com/terraform/language/modules/develop/providers
+    title: Providers Within Modules
+  - id: tf-backend
+    resource: https://developer.hashicorp.com/terraform/language/backend
+    title: Backend block configuration overview
   - id: tf-changelog-1-10
     resource: https://github.com/hashicorp/terraform/blob/v1.10/CHANGELOG.md
     title: Terraform v1.10 CHANGELOG
@@ -75,8 +81,8 @@ stale_after: 2027-12-11T00:00:00Z
 ## How to use this doc
 - Find the relevant section ID(s) in the Index below and read only those. Sections cross-link by ID (e.g. "see §6").
 - When a rule conflicts with existing code, follow the rule unless the user says otherwise, and flag the conflict.
-- **A rule tagged with a version (e.g. "v1.10+") applies only when the project's `required_version` admits that version.** Read the `terraform` block before using the feature; if the pin is older, either raise the pin as a deliberate, reviewed change or do without.
-- **OpenTofu projects:** this doc cites Terraform's documentation. Before relying on a version-tagged feature, confirm in OpenTofu's own documentation that the OpenTofu version the project pins supports it.
+- **A rule tagged with a version (e.g. "v1.10+") applies only when the *lowest* version the configuration's `required_version` admits is at least that version** — `>= 1.5` admits 1.15, but a caller on 1.9 is still allowed, so a v1.10+ feature would break it. Read the `terraform` block before using the feature. If the floor is older, either raise it as a deliberate, reviewed change or do without; in a reusable module, raising the floor is a breaking change for its callers. "Below vN" in a rule means a floor below vN.
+- **OpenTofu projects:** this doc cites Terraform's documentation, and OpenTofu's version numbers are its own. Before relying on any version-tagged feature, confirm in OpenTofu's documentation that the project's OpenTofu floor supports it, and expect small differences in the other direction too (§9 has one).
 - This doc governs the Terraform layer only. What a resource *is* (a Lambda's shape, a container image) lives in that domain's rulebook — route through `best-practices/INDEX.md`.
 
 ## Index
@@ -109,9 +115,9 @@ stale_after: 2027-12-11T00:00:00Z
 
   | File | Holds |
   |---|---|
-  | `terraform.tf` | the single `terraform` block: `required_version` and `required_providers` (§6) |
-  | `providers.tf` | every `provider` block (§5) |
-  | `backend.tf` | the backend configuration (§9) |
+  | `terraform.tf` | a `terraform` block with `required_version` and `required_providers` (§6) |
+  | `providers.tf` | every `provider` block — **root modules only** (§5) |
+  | `backend.tf` | a second `terraform` block holding only the `backend` (§9); a configuration may have several `terraform` blocks |
   | `main.tf` | resources and data sources (and nested module calls) |
   | `variables.tf` | every `variable`, alphabetical |
   | `outputs.tf` | every `output`, alphabetical |
@@ -142,14 +148,17 @@ stale_after: 2027-12-11T00:00:00Z
 - ✅ Expose a variable only for a value that changes between deployments. Variables for everything make the configuration harder to read.[^tf-style]
 - ✅ Prefer a precise type over `any`: with no `type`, a variable accepts any value.[^tf-variable-block] For a structured input, use an `object({...})` naming only the attributes the module needs (§7).[^tf-module-composition]
 - ✅ `nullable` defaults to `true`, which lets a caller pass `null` and **override the default**. Set `nullable = false` on any variable for which null is never a valid value.[^tf-variable-block]
-- ✅ Give every output a `description`, and a `type` constraint (v1.15+); order `type`, `description`, `value`, `sensitive`.[^tf-style][^tf-output-block][^tf-changelog-1-15] Below v1.15 an output takes no `type` — omit it.
+- ✅ Give every output a `description`, and a `type` constraint (v1.15+); order `type`, `description`, `value`, `sensitive`.[^tf-style][^tf-output-block][^tf-changelog-1-15] Below v1.15 an output takes no `type` — omit it. Most reusable modules have a floor below v1.15 (§6), so they omit it.
 - ✅ Use `locals` sparingly. A local used in several files goes in `locals.tf`; otherwise at the top of the file that uses it.[^tf-style]
 - ✅ Root-module values, highest precedence first: `-var`/`-var-file` (and HCP Terraform variables), `*.auto.tfvars` in lexical order, `terraform.tfvars.json`, `terraform.tfvars`, `TF_VAR_*` environment variables, then the `default`. Use a variable definition file rather than flags or environment variables for complex values.[^tf-variables]
 - 🔴 Never commit a `.tfvars` file that carries a secret (§14).[^tf-variables]
 
 ## §5 Providers
+This section is for **root modules**. A reusable module configures no providers at all — see the last bullet.
+
 - ✅ Define every provider configuration in one file, always including a **default** (un-aliased) configuration, defined first.[^tf-style]
 - ✅ In an aliased provider block, `alias` is the first argument. Select an instance with the `provider` meta-argument on a resource and the `providers` meta-argument on a module call.[^tf-style]
+- 🔴 **No `provider` block in a module meant to be called by others.** It declares what it needs in `required_providers` (a `>=` minimum, §6), declares any extra configuration names with `configuration_aliases`, and receives aliased configurations from the caller's `providers = { … }` map — they are never inherited automatically. A module that contains provider configurations cannot be called with `count`, `for_each` or `depends_on`.[^tf-module-providers]
 - 🔴 Never put credentials in a provider block. Supply them through the provider's environment variables, dynamic provider credentials, or a secrets manager (§10).[^tf-style]
 
 ## §6 Version pinning & the lock file
@@ -190,9 +199,13 @@ stale_after: 2027-12-11T00:00:00Z
 - ✅ Avoid sharing whole state files between configurations; read another configuration's values through provider data sources (or `tfe_outputs` on HCP Terraform).[^tf-style]
 - ✅ **S3 backend:**
   - Locking is opt-in: set `use_lockfile = true` (S3-native locking; it defaults to `false`).[^tf-backend-s3] It first shipped in v1.10 and became generally available in v1.11.[^tf-changelog-1-10][^tf-changelog-1-11]
-  - 🔴 On v1.11+, DynamoDB-based locking (`dynamodb_table`) is **deprecated** — don't add it to a new backend; during a migration, both may be set at once.[^tf-backend-s3][^tf-changelog-1-11] Below v1.10, `dynamodb_table` is the only S3 locking there is — use it rather than run unlocked.[^tf-changelog-1-10]
+  - Pick by the floor (see *How to use*):
+    - **v1.11+:** `use_lockfile = true` alone. 🔴 DynamoDB-based locking (`dynamodb_table`) is **deprecated** — don't add it to a new backend; during a migration, both may be set at once.[^tf-backend-s3][^tf-changelog-1-11]
+    - **v1.10:** S3-native locking exists but is not yet generally available — set both `use_lockfile = true` and `dynamodb_table`; locks are then taken from both.[^tf-changelog-1-10]
+    - **Below v1.10:** `dynamodb_table` is the only S3 locking there is — use it rather than run unlocked.[^tf-changelog-1-10]
   - Set `encrypt = true`, and enable versioning on the bucket.[^tf-backend-s3]
   - Supply credentials through environment variables. Credentials hard-coded or passed with `-backend-config` are written to the `.terraform` directory and to plan files.[^tf-backend-s3]
+- 🔴 **A `backend` block cannot refer to variables, locals or data-source attributes** — Terraform rejects `bucket = var.state_bucket`. Write literal values, or leave arguments out (a *partial configuration*) and supply them at `terraform init` with `-backend-config=<file>`; don't pass secrets as `-backend-config="KEY=VALUE"`, which lands in shell history.[^tf-backend] (OpenTofu relaxes this; a Terraform project may not rely on it.)
 
 ## §10 Secrets & sensitive values
 - ✅ `sensitive = true` (v0.15+) on a variable or output **only redacts** it from CLI output and the HCP Terraform UI; expressions that use it are redacted too.[^tf-sensitive]
@@ -220,7 +233,15 @@ Each mechanism has a job; pick by what fails and when[^tf-validate]:
 - ✅ These check the **infrastructure**; they are not tests of the configuration's logic (§13).[^tf-style]
 
 ## §12 Refactoring & import
-- ✅ **Rename or move with a `moved` block** (v1.1+): `moved { from = aws_instance.a  to = aws_instance.b }`. Without it, Terraform destroys the object at the old address and creates a new one.[^tf-refactoring]
+- ✅ **Rename or move with a `moved` block** (v1.1+). Without it, Terraform destroys the object at the old address and creates a new one.[^tf-refactoring]
+
+  ```hcl
+  moved {
+    from = aws_instance.a
+    to   = aws_instance.b
+  }
+  ```
+
 - ✅ Write the `moved` block explicitly even where Terraform would infer the move (adding `count` to a resource).[^tf-refactoring]
 - ✅ Keep historical `moved` blocks, chaining them (`a → b`, then `b → c`). Removing one from a shared module is a breaking change; in a private module it is safe only once every user has applied the new version.[^tf-refactoring]
 - 🔴 A `moved` block cannot turn a managed resource into a data source, and a module may move only its own objects and its children's.[^tf-refactoring]
@@ -230,14 +251,14 @@ Each mechanism has a job; pick by what fails and when[^tf-validate]:
 - ✅ Write tests for modules with `terraform test` (v1.6+), in files ending `.tftest.hcl`, and run them as a pre-merge or CI step.[^tf-tests][^tf-style]
 - ✅ A `run` block defaults to `command = apply`, which **creates real infrastructure**. Use `command = plan` for unit-style tests that create nothing; reserve `apply` runs for integration tests with an account and a budget for them.[^tf-tests]
 - ✅ Mock providers (v1.7+) to exercise logic without creating infrastructure.[^tf-tests]
-- ✅ Assert with `assert { condition = … error_message = … }`. Use `expect_failures` to prove a validation or precondition fires — mainly with `command = plan`, since under `apply` a planning failure fails the run.[^tf-tests]
+- ✅ Assert with an `assert` block — `condition` and `error_message`, one argument per line (a single-line block may hold only one argument). Use `expect_failures` to prove a validation or precondition fires — mainly with `command = plan`, since under `apply` a planning failure fails the run.[^tf-tests]
 - 🔴 Don't switch provider configurations between `apply` runs in one file: resources one created may be unusable by the other.[^tf-tests]
 
 ## §14 Repository, environments & workflow
 - ✅ **Commit:** all `.tf` files, `.terraform.lock.hcl`, `.gitignore`, and a `README.md` describing the configuration, its inputs and its outputs.[^tf-style]
 - 🔴 **Never commit:** `terraform.tfstate` or `terraform.tfstate.*`, `.terraform.tfstate.lock.info`, the `.terraform/` directory, saved plan files (`-out`), or `.tfvars` files that carry secrets. Put them in `.gitignore`.[^tf-style]
 - ✅ `main` is the source of truth for every environment; work on short-lived branches merged by pull request.[^tf-style]
-- ✅ **One state per environment.** Without HCP Terraform, use a directory per environment (`dev`, `staging`, `prod`), each with its own `backend.tf` and `variables.tf`, calling shared local modules. With HCP Terraform, use a workspace per environment, and split a large codebase across several workspaces to keep state small.[^tf-style]
+- ✅ **One state per environment.** Without HCP Terraform, use a directory per environment (`dev`, `staging`, `prod`), each with its own `backend.tf` (literal values or a partial configuration, §9) and `variables.tf`, calling shared local modules. With HCP Terraform, use a workspace per environment, and split a large codebase across several workspaces to keep state small.[^tf-style]
 - ✅ Keep infrastructure configuration apart from module code; give a widely shared module its own repository so it is versioned on its own. Group configuration into repositories of related resources to limit the blast radius of a failure. A monorepo works only if CI plans just the directories that changed.[^tf-style]
 - ✅ Read the plan before every apply, and apply the plan that was reviewed — a saved plan file, never committed. (This one is the template's own rule, not a HashiCorp citation.)
 
@@ -263,6 +284,8 @@ Each mechanism has a job; pick by what fails and when[^tf-validate]:
 [^tf-refactoring]: Refactor modules
 [^tf-import]: Import resources overview
 [^tf-tests]: Tests
+[^tf-module-providers]: Providers Within Modules
+[^tf-backend]: Backend block configuration overview
 [^tf-changelog-1-10]: Terraform v1.10 CHANGELOG
 [^tf-changelog-1-11]: Terraform v1.11 CHANGELOG
 [^tf-changelog-1-15]: Terraform v1.15 CHANGELOG

@@ -39,6 +39,12 @@ sources:
   - id: docker-rootless
     resource: https://docs.docker.com/engine/security/rootless/
     title: Rootless mode
+  - id: compose-secrets
+    resource: https://docs.docker.com/compose/how-tos/use-secrets/
+    title: Manage secrets securely in Docker Compose
+  - id: aws-lambda-python-image
+    resource: https://docs.aws.amazon.com/lambda/latest/dg/python-image.html
+    title: Deploy Python Lambda Event Functions with container images
   - id: compose-production
     resource: https://docs.docker.com/compose/how-tos/production/
     title: Use Compose in production
@@ -52,6 +58,7 @@ stale_after: 2027-12-11T00:00:00Z
 - Find the relevant section ID(s) in the Index below and read only those. Sections cross-link by ID (e.g. "see §4").
 - When a rule conflicts with an existing Dockerfile, follow the rule unless the user says otherwise, and flag the conflict.
 - **A rule tagged "Dockerfile 1.x" needs that Dockerfile syntax version** — which `# syntax=docker/dockerfile:1` (§1) provides. A rule tagged with an Engine or BuildKit version needs that version where the build or container runs.
+- **Examples assume a Debian or Ubuntu base** (`apt-get`, `groupadd`/`useradd`, `bash`). On Alpine use `apk`, `addgroup -S`/`adduser -S` and `sh`; a distroless image has no shell or package manager at all, so every `RUN` belongs in an earlier stage.
 - What runs *inside* the image (Python style, a Lambda's handler) lives in that domain's rulebook — route through `best-practices/INDEX.md`. Infrastructure that runs the container (Terraform) has its own rulebook too.
 
 ## Index
@@ -109,9 +116,10 @@ stale_after: 2027-12-11T00:00:00Z
    && rm -rf /var/lib/apt/lists/*
   ```
 
-- ✅ Sort multi-line package lists alphanumerically, one per line — fewer duplicates, easier review.[^docker-best-practices] Remove `/var/lib/apt/lists/*` in the same `RUN`. Official Debian and Ubuntu images already run `apt-get clean`.[^docker-best-practices]
+- ✅ Sort multi-line package lists alphanumerically, one per line — fewer duplicates, easier review.[^docker-best-practices] Remove `/var/lib/apt/lists/*` in the same `RUN`. Official Debian and Ubuntu images already run `apt-get clean`.[^docker-best-practices] That `rm` pattern and an apt cache mount (next bullets) are **alternatives** — 🔴 don't combine them; deleting the lists inside the mount empties the cache.
 - ✅ Pin a package version (`package-foo=1.3.*`) when an unexpected upgrade would break the build.[^docker-best-practices]
-- ✅ Use a **cache mount** for package-manager caches so rebuilds download only what changed: `RUN --mount=type=cache,target=/root/.npm npm install` (Dockerfile 1.2+ for `RUN --mount`). Apt's cache mounts need `sharing=locked`.[^docker-cache][^dockerfile-ref]
+- ✅ Use a **cache mount** for package-manager caches so rebuilds download only what changed: `RUN --mount=type=cache,target=/root/.npm npm install` (Dockerfile 1.2+ for `RUN --mount`). The target is the cache directory of the user running the step — `/root/...` assumes root (§9).[^docker-cache][^dockerfile-ref]
+- ✅ For apt, mount both `/var/cache/apt` and `/var/lib/apt` with `sharing=locked` (apt needs exclusive access), and first remove `/etc/apt/apt.conf.d/docker-clean` and set `Keep-Downloaded-Packages "true"`, as the Dockerfile reference's apt example does.[^dockerfile-ref][^docker-cache] Without those two lines the image's own apt config discards the downloaded packages and the mount caches little.
 - ✅ Use a **bind mount** for files a `RUN` needs only transiently, instead of `COPY`ing them into a layer: `RUN --mount=type=bind,source=requirements.txt,target=/tmp/requirements.txt pip install --requirement /tmp/requirements.txt`. Bind-mounted files never persist in the image.[^docker-best-practices][^docker-cache]
 - ✅ Use here-documents (`RUN <<EOF` … `EOF`) for multi-command steps rather than long `&&` chains.[^docker-best-practices]
 
@@ -140,15 +148,20 @@ stale_after: 2027-12-11T00:00:00Z
 - ✅ `ENTRYPOINT` sets the image's main command; `CMD` supplies its default arguments (`ENTRYPOINT ["s3cmd"]` + `CMD ["--help"]`). When they combine, both use exec form.[^docker-best-practices][^dockerfile-ref]
 - ✅ An entrypoint script ends with `exec "$@"`, so the real process replaces the shell, becomes PID 1, and receives signals.[^docker-best-practices][^dockerfile-ref]
 - ✅ Setting `ENTRYPOINT` resets a `CMD` inherited from the base image — set `CMD` again.[^dockerfile-ref]
-- ✅ **`HEALTHCHECK`** for a long-running service: `HEALTHCHECK --interval=30s --timeout=3s CMD curl -f http://localhost/ || exit 1`. Exit 0 is healthy, 1 unhealthy; 🔴 never exit 2 (reserved). Use `--start-period` for slow starters; `--start-interval` needs Engine 25.0+.[^dockerfile-ref]
+- ✅ **`HEALTHCHECK`** for a long-running service: `HEALTHCHECK --interval=30s --timeout=3s CMD curl -f http://localhost/ || exit 1`. Exit 0 is healthy, 1 unhealthy; 🔴 never exit 2 (reserved).[^dockerfile-ref] The command must exist in the **final** image — a slim or distroless image may have neither `curl` nor a shell, so use the exec form and a binary the image ships (or the application's own health subcommand). Use `--start-period` for slow starters; `--start-interval` needs Engine 25.0+.[^dockerfile-ref]
 - ✅ Only the last `CMD`, `ENTRYPOINT` and `HEALTHCHECK` in a Dockerfile take effect — one of each.[^dockerfile-ref]
 
 ## §9 Users & runtime security
 - ✅ **Run as a non-root user** whenever the service allows: create the user and group with an explicit UID/GID, then switch to it with `USER`. Explicit IDs keep them stable across rebuilds.[^docker-best-practices]
+- ✅ **Where it goes:** create the user in the **final** stage (a user made in a build stage does not exist in the next `FROM`), and put `USER` after every step that needs root — package installs included — just before `ENTRYPOINT`/`CMD`. Give the user ownership of any path the process writes (`COPY --chown=app:app …`), and a home directory (`useradd -m`, or set `HOME`) if its tools write caches there.
 
   ```dockerfile
-  RUN groupadd -r -g 10001 app && useradd --no-log-init -r -u 10001 -g app app
+  FROM python:3.12-slim
+  RUN groupadd -r -g 10001 app && useradd --no-log-init -r -m -u 10001 -g app app
+  WORKDIR /app
+  COPY --chown=app:app . .
   USER app
+  CMD ["python", "-m", "app"]
   ```
 
 - ✅ Pass `--no-log-init` to `useradd` (a large UID can otherwise exhaust disk). Give the user a primary group — without one the process runs with the `root` group.[^docker-best-practices][^dockerfile-ref]
@@ -165,7 +178,8 @@ stale_after: 2027-12-11T00:00:00Z
 
 ## §11 CI, provenance & SBOM
 - ✅ Build, tag and test the image in CI on every pull request.[^docker-best-practices]
-- ✅ BuildKit (v0.11+) attaches a minimal **provenance** attestation by default. Opt in to an **SBOM** with `--sbom=true` and to full provenance with `--provenance=mode=max` when the image ships to others.[^docker-attestations][^docker-variables]
+- ✅ **AWS Lambda images are the exception to this section:** AWS requires `--provenance=false` for an image Lambda will run, and an explicit `--platform linux/amd64` (or `linux/arm64`) matching the function's architecture. Lambda also runs the container as its own least-privileged user, so §9's `USER` is not needed there.[^aws-lambda-python-image]
+- ✅ Everywhere else: BuildKit (v0.11+) attaches a minimal **provenance** attestation by default. Opt in to an **SBOM** with `--sbom=true` and to full provenance with `--provenance=mode=max` when the image ships to others.[^docker-attestations][^docker-variables]
 - 🔴 `--provenance=mode=max` records build arguments — one more reason no secret goes in an `ARG` (§6).[^dockerfile-ref]
 - ✅ Attestations need a builder that supports them: the `docker` driver only with the containerd image store; `docker-container`, `kubernetes` and `remote` drivers always.[^docker-attestations]
 - ✅ CI builders are ephemeral — share the cache through an external backend: `--cache-to` and `--cache-from` on `docker buildx build`, or in GitHub Actions the `cache-to` / `cache-from` inputs of `docker/build-push-action` (e.g. `type=registry,ref=<repo>:buildcache,mode=max`).[^docker-cache]
@@ -174,7 +188,8 @@ stale_after: 2027-12-11T00:00:00Z
 - ✅ Keep production differences in an override file (`compose.production.yaml`) that lists only what changes, applied with `docker compose -f compose.yaml -f compose.production.yaml up -d`.[^compose-production]
 - ✅ In production: no bind mounts of application code (the code lives in the image), a restart policy such as `restart: always`, production log levels and service settings through the environment, and host ports chosen for the host.[^compose-production]
 - ✅ Redeploy one service with `docker compose build web` then `docker compose up --no-deps -d web`, so its dependencies are not recreated.[^compose-production]
-- ✅ Everything above about images applies to the images Compose builds and pulls — pin them (§2), and keep secrets out of `environment:` values written into the file (§6).
+- ✅ **Runtime secrets** go in Compose `secrets:` — declared at the top level (e.g. `file: ./db_password.txt`) and granted per service — and are mounted at `/run/secrets/<name>`. 🔴 Not `environment:` values: environment variables leak into logs and debugging output.[^compose-secrets] (§6 covers *build* secrets.)
+- ✅ Everything above about images applies to the images Compose builds and pulls — pin them (§2).
 
 ---
 
@@ -192,4 +207,6 @@ stale_after: 2027-12-11T00:00:00Z
 [^docker-engine-security]: Docker Engine security
 [^docker-postinstall]: Linux post-installation steps for Docker Engine
 [^docker-rootless]: Rootless mode
+[^compose-secrets]: Manage secrets securely in Docker Compose
+[^aws-lambda-python-image]: Deploy Python Lambda Event Functions with container images
 [^compose-production]: Use Compose in production
