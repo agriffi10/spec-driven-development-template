@@ -136,5 +136,7 @@ stale_after: 2999-12-31T00:00:00Z
 
 [^c]: Source C
 
+  A two-space line after a blank, which GFM leaves outside the footnote.
+
 Closing note, not indented, after a blank line.
 
