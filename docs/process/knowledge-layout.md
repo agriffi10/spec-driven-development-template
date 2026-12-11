@@ -180,7 +180,11 @@ and `title`, and may carry OKF's other fields. The rule cites its source with a 
 whose label **is** the source id — `…is AA in WCAG 2.2.[^wcag22]` — and the definition at the foot
 of the file is the source's `title`, exactly, and nothing else: `[^wcag22]: <that title>`. The URL
 lives only in the source's `resource`, so each fact has one home, and `docs-lint.sh` fails a
-definition line that reads anything but the title. Footnoting every rule is not the aim; a source that supports no
+definition that reads anything but the title. So a definition starts at column 0, is one line
+followed by a blank line or the next definition with nothing indented after its blanks, and is its
+label's only definition: GFM can render
+a following line inside the footnote, and reads a definition behind indentation, a list marker or
+`>` as the footnote itself. Footnoting every rule is not the aim; a source that supports no
 version-specific rule is cited once, in the rulebook's opening paragraph, on the claim it does support.
 
 **A source is fetched and read before it is cited, and it must support the sentence that cites it.**
@@ -203,7 +207,7 @@ bypass.
 `docs-lint.sh` holds every `.md` under `docs/best-practices/` but its `INDEX.md` (which is a router,
 not a rulebook): the reader's refusals, `type: Rulebook`, the four keys, each source's three fields,
 unique ids, the `stale_after` form and date, every footnote reference defined and naming a source,
-every footnote definition line its source's title, and every source cited at least once. Code spans and fenced blocks are skipped, so a regex such as
+every footnote definition one line at column 0 that is its source's title and each label defined once, and every source cited at least once. Code spans and fenced blocks are skipped, so a regex such as
 `[^a-z]` written in a rule is not read as a footnote.
 
 ## Migrating a repo that predates this layout

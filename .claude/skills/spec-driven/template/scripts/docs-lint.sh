@@ -1445,7 +1445,9 @@ fi
 #   16a frontmatter refused, or type not Rulebook   16b title, description, sources or stale_after
 #   missing   16c a source without id, resource or title   16d a duplicate source id   16e
 #   stale_after not YYYY-MM-DDTHH:MM:SSZ (a real date)   16f stale   16g a footnote reference with no
-#   definition   16h a footnote label that is no source id   16i a source never cited
+#   definition   16h a footnote label that is no source id   16i a source never cited   16j a
+#   footnote definition that runs on past its line   16k a label defined twice   16l a definition
+#   behind indentation, a list marker or `>`
 if [ -d "$RULEBOOK_DIR" ]; then
   NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   case "$NOW" in
@@ -1511,6 +1513,17 @@ if [ -d "$RULEBOOK_DIR" ]; then
         if (r != "" && substr(r, 1, 1) == substr(fence, 1, 1) && length(r) >= length(fence) && rest ~ /^[ \t]*$/) fence = ""
         next
       }
+      # A definition is ONE line. GFM keeps a footnote open across an indented line, a lazy
+      # (unindented) line before the next blank, and an indented line after blanks, so any of those
+      # puts text in the footnote that the title comparison below never reads. The line after a
+      # definition must be blank or another definition; after blanks, it must not be indented.
+      pend != "" {
+        if (line ~ /^[ \t]*$/) pendblank = 1
+        else {
+          if (pendblank ? line ~ /^(    | ? ? ?\t)/ : line !~ /^\[\^[^] \t]+\]:/) runon[++nrun] = pend "\t" pendline "\t" FNR
+          pend = ""; pendblank = 0
+        }
+      }
       fence_run(line) != "" { fence = fence_run(line); prevblank = 0; next }
       # An HTML comment cites nothing: everything between <!-- and --> is dropped, across lines.
       in_comment { if (line !~ /-->/) next; in_comment = 0; sub(/^.*-->/, "", line) }
@@ -1532,12 +1545,28 @@ if [ -d "$RULEBOOK_DIR" ]; then
         # array in an unspecified order, and the corpus must read the same on every awk. A label
         # GFM would read as a footnote (no space, no `]`) but outside A-Za-z0-9_.- is refused,
         # not ignored: ignored, it would render as a footnote nothing checks.
-        if (match(line, /^\[\^[^] \t]+\]:/)) {
+        # GFM also opens a definition behind 1-3 spaces, a list marker or `>`, and keeps the FIRST
+        # definition of a label, so one placed there would be the one rendered while only the
+        # column-0 one below is compared with the title. It is refused, not read. The prefix is
+        # matched on the raw line too, since a blanked code span looks like indentation:
+        # `` `x`[^a]: `` is a citation, not a definition.
+        if (match(raw, /^([ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])+\[\^[^] \t]+\]:/) && match(line, /^([ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])+\[\^[^] \t]+\]:/)) {
+          lab = substr(line, 1, RLENGTH - 2); sub(/^.*\[\^/, "", lab)
+          nested[++nnest] = lab "\t" FNR
+          line = substr(line, RLENGTH + 1)
+        }
+        else if (match(line, /^\[\^[^] \t]+\]:/)) {
           lab = substr(line, 3, RLENGTH - 4)
           if (lab !~ /^[A-Za-z0-9_.-]+$/) badlab[++nbad] = lab "\t" FNR
-          else if (!(lab in def)) {
-            ndef++; defs[ndef] = lab; def[lab] = FNR
-            dt = raw; sub(/^[ \t]*\[\^[^]]*\]:[ \t]*/, "", dt); sub(/[ \t]+$/, "", dt); deftext[lab] = dt
+          else {
+            # Only the first definition of a label is compared with its title, so a second one is
+            # refused rather than read: it would be a place for a URL nothing checks.
+            if (lab in def) dup[++ndup] = lab "\t" def[lab] "\t" FNR
+            else {
+              ndef++; defs[ndef] = lab; def[lab] = FNR
+              dt = raw; sub(/^[ \t]*\[\^[^]]*\]:[ \t]*/, "", dt); sub(/[ \t]+$/, "", dt); deftext[lab] = dt
+            }
+            pend = lab; pendline = FNR; pendblank = 0
           }
           line = substr(line, RLENGTH + 1)
         }
@@ -1581,6 +1610,12 @@ if [ -d "$RULEBOOK_DIR" ]; then
         for (i = 1; i <= ndef; i++) { lab = defs[i]
           if ((lab in sid) && deftext[lab] != stitle[lab])
             out("footnote definition [^" lab "] (line " def[lab] ") reads \"" deftext[lab] "\", not its source title \"" stitle[lab] "\". The definition is the title, so the fact has one home; the URL lives in `resource`.") }
+        for (i = 1; i <= nrun; i++) { split(runon[i], ro, "\t")
+          out("footnote definition [^" ro[1] "] (line " ro[2] ") runs on to line " ro[3] ". A definition is one line, the source title, followed by a blank line\n      or the next definition, and nothing indented after its blanks: GFM can render a following line inside the footnote,\n      where the title check cannot see it. The URL lives in `resource`.") }
+        for (i = 1; i <= ndup; i++) { split(dup[i], dd, "\t")
+          out("footnote [^" dd[1] "] is defined twice (lines " dd[2] " and " dd[3] "). A label has one definition, the source title; only the first is checked against it.") }
+        for (i = 1; i <= nnest; i++) { split(nested[i], nd, "\t")
+          out("line " nd[2] " opens footnote definition [^" nd[1] "] behind indentation, a list marker or `>`, where GFM can read it as one.\n      A definition starts at column 0, so it is the line checked against its source title.") }
         for (i = 1; i <= nref; i++) { lab = refs[i]
           if (!(lab in def)) out("line " ref[lab] " cites [^" lab "] with no `[^" lab "]:` definition.")
           if (!(lab in sid)) out("footnote [^" lab "] (line " ref[lab] ") names no `sources` id. A footnote label IS the source id it attributes to.") }
