@@ -178,7 +178,9 @@ a PEP — it says where the fact came from. The frontmatter carries `type: Ruleb
 `description`, `sources` and `stale_after`; each `sources` item carries `id`, `resource` (the URL)
 and `title`, and may carry OKF's other fields. The rule cites its source with a markdown footnote
 whose label **is** the source id — `…is AA in WCAG 2.2.[^wcag22]` — and the definition at the foot
-of the file gives the title and URL. Footnoting every rule is not the aim; a source that supports no
+of the file is the source's `title`, exactly, and nothing else: `[^wcag22]: <that title>`. The URL
+lives only in the source's `resource`, so each fact has one home, and `docs-lint.sh` fails a
+definition that carries anything more. Footnoting every rule is not the aim; a source that supports no
 version-specific rule is cited once, in the rulebook's opening paragraph, on the claim it does support.
 
 **A source is fetched and read before it is cited, and it must support the sentence that cites it.**

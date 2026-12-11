@@ -287,7 +287,7 @@ have no matching rule, or a rule for an area that governs none; a `spec_status: 
 `docs/spec-delivery/SPEC-NNN-*.md`, or a spec whose `spec_status` cannot be read; a generated index
 (`docs/specs/index.yaml`, `docs/decisions/index.yaml`) missing, stale or refused by `gen-index.sh`, or a
 stub at the old `docs/specs/INDEX.md`; a rulebook under `docs/best-practices/` without its frontmatter, with a footnote
-that names no source or a source nothing cites, or past its `stale_after` (the one check that reads
+that names no source, a footnote definition that is not its source's title, or a source nothing cites, or past its `stale_after` (the one check that reads
 the date as well as the tree); a delivery doc over `DELIVERY_MAX_LINES`; a relative link or `@`
 pointer in an always-loaded file that resolves to nothing. On the **routed process tier** it also
 fails: a `docs/process/` with no router; a stub at `docs/process.md`; a router row `CLAUDE.md` does
