@@ -1547,8 +1547,10 @@ if [ -d "$RULEBOOK_DIR" ]; then
         # not ignored: ignored, it would render as a footnote nothing checks.
         # GFM also opens a definition behind 1-3 spaces, a list marker or `>`, and keeps the FIRST
         # definition of a label, so one placed there would be the one rendered while only the
-        # column-0 one below is compared with the title. It is refused, not read.
-        if (match(line, /^([ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])+\[\^[^] \t]+\]:/)) {
+        # column-0 one below is compared with the title. It is refused, not read. The prefix is
+        # matched on the raw line too, since a blanked code span looks like indentation:
+        # `` `x`[^a]: `` is a citation, not a definition.
+        if (match(raw, /^([ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])+\[\^[^] \t]+\]:/) && match(line, /^([ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])+\[\^[^] \t]+\]:/)) {
           lab = substr(line, 1, RLENGTH - 2); sub(/^.*\[\^/, "", lab)
           nested[++nnest] = lab "\t" FNR
           line = substr(line, RLENGTH + 1)
@@ -1609,11 +1611,11 @@ if [ -d "$RULEBOOK_DIR" ]; then
           if ((lab in sid) && deftext[lab] != stitle[lab])
             out("footnote definition [^" lab "] (line " def[lab] ") reads \"" deftext[lab] "\", not its source title \"" stitle[lab] "\". The definition is the title, so the fact has one home; the URL lives in `resource`.") }
         for (i = 1; i <= nrun; i++) { split(runon[i], ro, "\t")
-          out("footnote definition [^" ro[1] "] (line " ro[2] ") runs on to line " ro[3] ", which GFM can render inside the footnote. A definition is one line, the source title,\n      followed by a blank line or the next definition, and nothing indented after it: the URL lives in `resource`.") }
+          out("footnote definition [^" ro[1] "] (line " ro[2] ") runs on to line " ro[3] ". A definition is one line, the source title, followed by a blank line\n      or the next definition, and nothing indented after its blanks: GFM can render a following line inside the footnote,\n      where the title check cannot see it. The URL lives in `resource`.") }
         for (i = 1; i <= ndup; i++) { split(dup[i], dd, "\t")
           out("footnote [^" dd[1] "] is defined twice (lines " dd[2] " and " dd[3] "). A label has one definition, the source title; only the first is checked against it.") }
         for (i = 1; i <= nnest; i++) { split(nested[i], nd, "\t")
-          out("line " nd[2] " opens footnote definition [^" nd[1] "] behind indentation, a list marker or `>`, where GFM still reads it as one.\n      A definition starts at column 0, so it is the line checked against its source title.") }
+          out("line " nd[2] " opens footnote definition [^" nd[1] "] behind indentation, a list marker or `>`, where GFM can read it as one.\n      A definition starts at column 0, so it is the line checked against its source title.") }
         for (i = 1; i <= nref; i++) { lab = refs[i]
           if (!(lab in def)) out("line " ref[lab] " cites [^" lab "] with no `[^" lab "]:` definition.")
           if (!(lab in sid)) out("footnote [^" lab "] (line " ref[lab] ") names no `sources` id. A footnote label IS the source id it attributes to.") }

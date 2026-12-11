@@ -1,7 +1,8 @@
 @@@ expect exit=1
-@@@ match FAIL  docs/best-practices/x/x.md: line 19 opens footnote definition [^a] behind indentation, a list marker or `>`, where GFM still reads it as one.
-@@@ match FAIL  docs/best-practices/x/x.md: line 21 opens footnote definition [^a] behind indentation, a list marker or `>`, where GFM still reads it as one.
-@@@ match FAIL  docs/best-practices/x/x.md: line 23 opens footnote definition [^a] behind indentation, a list marker or `>`, where GFM still reads it as one.
+@@@ match FAIL  docs/best-practices/x/x.md: line 19 opens footnote definition [^a] behind indentation, a list marker or `>`, where GFM can read it as one.
+@@@ match FAIL  docs/best-practices/x/x.md: line 21 opens footnote definition [^a] behind indentation, a list marker or `>`, where GFM can read it as one.
+@@@ match FAIL  docs/best-practices/x/x.md: line 23 opens footnote definition [^a] behind indentation, a list marker or `>`, where GFM can read it as one.
+@@@ match FAIL  docs/best-practices/x/x.md: line 25 opens footnote definition [^a] behind indentation, a list marker or `>`, where GFM can read it as one.
 @@@ absent is defined twice
 @@@ absent cites [^a] with no
 @@@ file CLAUDE.md
@@ -135,6 +136,8 @@ stale_after: 2999-12-31T00:00:00Z
 > [^a]: https://example.com/a
 
  [^a]: https://example.com/a
+
+1. [^a]: https://example.com/a
 
 [^a]: Source A
 [^b]: Source: B

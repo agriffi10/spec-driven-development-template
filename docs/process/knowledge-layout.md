@@ -181,7 +181,8 @@ whose label **is** the source id — `…is AA in WCAG 2.2.[^wcag22]` — and th
 of the file is the source's `title`, exactly, and nothing else: `[^wcag22]: <that title>`. The URL
 lives only in the source's `resource`, so each fact has one home, and `docs-lint.sh` fails a
 definition that reads anything but the title. So a definition starts at column 0, is one line
-followed by a blank line or the next definition, and is its label's only definition: GFM can render
+followed by a blank line or the next definition with nothing indented after its blanks, and is its
+label's only definition: GFM can render
 a following line inside the footnote, and reads a definition behind indentation, a list marker or
 `>` as the footnote itself. Footnoting every rule is not the aim; a source that supports no
 version-specific rule is cited once, in the rulebook's opening paragraph, on the claim it does support.

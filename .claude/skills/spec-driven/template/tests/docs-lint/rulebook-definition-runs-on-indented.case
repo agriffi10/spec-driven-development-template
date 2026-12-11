@@ -1,5 +1,5 @@
 @@@ expect exit=1
-@@@ match FAIL  docs/best-practices/x/x.md: footnote definition [^a] (line 20) runs on to line 21, which GFM can render inside the footnote.
+@@@ match FAIL  docs/best-practices/x/x.md: footnote definition [^a] (line 20) runs on to line 21.
 @@@ file CLAUDE.md
 # P
 
