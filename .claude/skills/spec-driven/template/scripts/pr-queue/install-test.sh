@@ -9,7 +9,13 @@
 # none, and an INVALID ERE left the count empty and compared it as an integer. Both were found by
 # review rather than by running it. A summary nobody tests is a summary that reports what it likes.
 # The hook-handling cases exist because the dangerous direction is silent: a wrapper repointed at
-# a fresh empty queue, or a zero-byte hook, both install cleanly and say so.
+# a fresh empty queue, or a zero-byte hook, both install cleanly and say so. They cover the
+# wrapper's contract lines (the marker on line 2, Q= on line 3, GATE= on line 4), a wrapper written
+# by scripts/hooks/install.sh with no queue being upgraded, and a hook of the user's own: left
+# alone with the block to paste printed, left alone when the line this installer used to advise
+# (which ends in the marker) was added to it by hand, and, when it already carries the block,
+# called current only if the block names this queue and told to replace it whole otherwise. A
+# core.hooksPath written with ~ is read as git reads it, as the home directory, not as relative.
 #
 # Each case asserts the specific TEXT, not only the exit code: the pattern states differ mostly in
 # what they say, and several of them exit 0.
@@ -91,6 +97,18 @@ else
   check default-hook-written 1 "no executable wrapper with a Q= line naming the queue"
 fi
 check default-no-staging "$([ -z "$(ls -d "$WORK"/q-default/.staged.* 2>/dev/null)" ]; echo $?)" "a staging directory was left behind"
+# The wrapper's contract lines: the marker on line 2 (its identity), the queue on line 3, and the
+# GATE= line on line 4, which is what says this generation also runs the docs-lint gate.
+if sed -n '2p' "$d/.git/hooks/pre-push" | grep -q '^# PR_QUEUE_WRAPPER' &&
+   sed -n '3p' "$d/.git/hooks/pre-push" | grep -q "^Q='.*q-default'$" &&
+   [ "$(sed -n '4p' "$d/.git/hooks/pre-push")" = "GATE='scripts/hooks/pre-push-gate'" ]; then
+  check default-wrapper-shape 0 ""
+else
+  check default-wrapper-shape 1 "lines 2 to 4 of the wrapper are not the marker, Q= and GATE= lines"
+fi
+# The summary says the same wrapper runs the docs-lint gate, as the gate installer's does.
+case "$out" in *"  gate:      scripts/hooks/pre-push-gate, run first, from the worktree a push is made from"*) check default-gate-line 0 "" ;;
+  *) check default-gate-line 1 "the summary does not say the wrapper runs the gate" ;; esac
 
 # 2 — a pattern that matches nothing, with branches present to match.
 d=$(scratch nomatch spec/056-x docs/thing)
@@ -121,6 +139,53 @@ d=$(scratch blocked spec/056-x)
 printf '#!/bin/sh\nexit 0\n' > "$d/.git/hooks/pre-push"; chmod +x "$d/.git/hooks/pre-push"
 run blocked "$d" "$WORK/q-blocked" 3 @none -- "LEFT ALONE" "nothing is enforced" "THE HOOK WAS NOT INSTALLED"
 check blocked-hook-intact "$(! grep -q PR_QUEUE_WRAPPER "$d/.git/hooks/pre-push"; echo $?)" "the foreign hook was overwritten"
+# The block to paste is printed, at column 0, carrying this queue on its sdd_q= line.
+BLOCK_TOP="# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---"
+extract_block() { sed -n "/^# --- docs-lint gate and PR queue: pasted by hand/,/^# --- end of the pasted block/p"; }
+block="$(printf '%s\n' "$out" | extract_block)"
+if [ "$(printf '%s\n' "$block" | sed -n 1p)" = "$BLOCK_TOP" ] && [ "$(printf '%s\n' "$block" | wc -l | tr -d ' ')" = 16 ] &&
+   printf '%s\n' "$block" | grep -q "^sdd_q='.*q-blocked'$"; then
+  check blocked-block-printed 0 ""
+else
+  check blocked-block-printed 1 "the output does not carry the 16-line block with this queue on its sdd_q= line"
+fi
+
+# 6a — a symbolic link at the path whose target does not exist is not this template's wrapper
+#      either: left alone, exit 3, the link untouched. It is not a hook to paste into, so the
+#      installer says what it is and how to install the wrapper, and prints no paste advice.
+d=$(scratch dangling spec/056-x)
+ln -s "$d/nowhere" "$d/.git/hooks/pre-push"
+run dangling-left-alone "$d" "$WORK/q-dangling" 3 @none -- "LEFT ALONE" "THE HOOK WAS NOT INSTALLED" \
+  "is a symbolic link to $d/nowhere, which does not exist." "Remove the link and run this installer again"
+case "$out" in *"Paste the block below"*) check dangling-no-paste-advice 1 "the installer advised pasting into a dangling link" ;;
+  *) check dangling-no-paste-advice 0 "" ;; esac
+check dangling-link-intact "$([ -L "$d/.git/hooks/pre-push" ] && [ ! -e "$d/.git/hooks/pre-push" ] && [ "$(readlink "$d/.git/hooks/pre-push")" = "$d/nowhere" ]; echo $?)" "the dangling symlink was replaced"
+
+# 6b — a foreign hook to which the line this installer used to advise was added by hand. That line
+#      ends in the marker, and the previous rule (the marker anywhere) took the hook for a wrapper
+#      and replaced it, the user's own lines with it. Whose hook a file is now depends on line 2.
+d=$(scratch handmarked spec/056-x)
+mkdir -p "$WORK/q-handmarked"; qh="$(cd "$WORK/q-handmarked" && pwd)"
+printf '#!/bin/sh\necho "the user'"'"'s own line" > /dev/null\n[ -x "%s/pre-push" ] && exec "%s/pre-push" "$@"   # PR_QUEUE_WRAPPER\n' "$qh" "$qh" > "$d/.git/hooks/pre-push"
+chmod +x "$d/.git/hooks/pre-push"; cp "$d/.git/hooks/pre-push" "$WORK/handmarked.orig"
+run blocked-hand-marked "$d" "$WORK/q-handmarked" 3 @none -- "LEFT ALONE" "THE HOOK WAS NOT INSTALLED"
+check blocked-hand-marked-intact "$(cmp -s "$WORK/handmarked.orig" "$d/.git/hooks/pre-push"; echo $?)" "the hand-marked foreign hook was replaced"
+
+# 6c — a foreign hook that already carries the block. The block's sdd_q= line is the only thing
+#      that makes it run this queue's hook, so a block naming no queue or another one is said out
+#      loud, and one naming this queue is called current without saying nothing is enforced.
+d=$(scratch blockcur spec/056-x)
+mkdir -p "$WORK/q-blockcur"; qc="$(cd "$WORK/q-blockcur" && pwd)"
+{ echo '#!/bin/sh'; printf '%s\n' "$block" | sed "s#^sdd_q=.*#sdd_q='$qc'#"; echo 'exit 0'; } > "$d/.git/hooks/pre-push"
+chmod +x "$d/.git/hooks/pre-push"
+run block-current "$d" "$WORK/q-blockcur" 3 @none -- "The block in that hook is current." "LEFT ALONE"
+case "$out" in *"nothing is enforced"*|*"nothing enforces it"*|*"must be replaced"*)
+  check block-current-not-unenforced 1 "the output for a current block says nothing is enforced, or that it must be replaced" ;;
+  *) check block-current-not-unenforced 0 "" ;; esac
+d=$(scratch blockstale spec/056-x)
+{ echo '#!/bin/sh'; printf '%s\n' "$block" | sed "s#^sdd_q=.*#sdd_q=''#"; echo 'exit 0'; } > "$d/.git/hooks/pre-push"
+chmod +x "$d/.git/hooks/pre-push"
+run block-stale "$d" "$WORK/q-blockstale" 3 @none -- "The block in that hook must be replaced whole with the block printed below." "It names: no queue"
 
 # 7 — KEPT: a re-install with no argument keeps the pattern and says so; a re-install WITH one
 #     replaces it. The previous generation is kept beside the queue.
@@ -172,6 +237,25 @@ check oldwrap-other-intact "$(! grep -q "^Q=" "$d/.git/hooks/pre-push"; echo $?)
 run oldwrap-same "$d" "$WORK/q-oldwrap-A" 0 @none -- "q-oldwrap-A/pre-push"
 check oldwrap-same-upgraded "$(grep -q "^Q='$qa'$" "$d/.git/hooks/pre-push"; echo $?)" "the old-style wrapper for this queue was not upgraded to carry Q="
 
+# 11c — a wrapper scripts/hooks/install.sh wrote in a clone without a queue (an empty Q=) is ours
+#       with no queue, and is upgraded to carry this queue and keep the gate. The scratch repos
+#       here hold no gate installer, so the wrapper it writes is reproduced as text.
+d=$(scratch gateonly spec/056-x)
+{ printf '%s\n' '#!/bin/sh' '# PR_QUEUE_WRAPPER — written by scripts/hooks/install.sh or scripts/pr-queue/install.sh.' "Q=''"
+  printf '%s\n' "GATE='scripts/hooks/pre-push-gate'" 'refs="$(cat)"' 'rc=0' \
+    'top="$(git rev-parse --show-toplevel 2>/dev/null || true)"' \
+    'if [ -n "$top" ] && [ -f "$top/$GATE" ]; then' \
+    '  printf '"'%s\\n'"' "$refs" | sh "$top/$GATE" "$@" || rc=1' 'fi' \
+    'if [ -n "$Q" ] && [ -x "$Q/pre-push" ]; then' \
+    '  printf '"'%s\\n'"' "$refs" | "$Q/pre-push" "$@" || rc=1' 'fi' 'exit "$rc"'; } > "$d/.git/hooks/pre-push"
+chmod +x "$d/.git/hooks/pre-push"
+run gate-only-upgraded "$d" "$WORK/q-gateonly" 0 @none -- "q-gateonly/pre-push"
+if grep -q "^Q='.*q-gateonly'$" "$d/.git/hooks/pre-push" && grep -qx "GATE='scripts/hooks/pre-push-gate'" "$d/.git/hooks/pre-push"; then
+  check gate-only-upgraded-lines 0 ""
+else
+  check gate-only-upgraded-lines 1 "the upgraded wrapper does not carry this queue and the GATE= line"
+fi
+
 # 12 — the trunk is asked of the remote when origin/HEAD is absent: `init` + `remote add` never
 #      creates it, and a guess of `main` against a `master` remote would make the hook refuse
 #      every push in that repo.
@@ -200,6 +284,19 @@ check relhooks-queue-built "$([ -x "$WORK/q-relhooks/pre-push" ]; echo $?)" "the
 git -C "$d" config core.hooksPath "$d/.githooks"
 run relhooks-absolute "$d" "$WORK/q-relhooks" 0 @none -- ".githooks/pre-push -> "
 check relhooks-absolute-written "$([ -x "$d/.githooks/pre-push" ]; echo $?)" "no wrapper at the absolute hooks path"
+
+# 12d — a core.hooksPath written with ~ is the home directory, as git reads it: not refused as
+#       relative, and the wrapper lands under that home. HOME is an empty directory of this case's.
+d=$(scratch tildehooks spec/056-x)
+mkdir -p "$WORK/tilde-home"; th="$(cd "$WORK/tilde-home" && pwd)"
+git -C "$d" config core.hooksPath '~/ghooks'
+out=$(cd "$d" && HOME="$th" PR_QUEUE_DIR="$WORK/q-tildehooks" sh scripts/pr-queue/install.sh 2>&1) && rc=0 || rc=$?
+case "$out" in
+  *relative*) check tilde-hookspath 1 "a ~ hooks path was called relative (exit $rc)" ;;
+  *"$th/ghooks/pre-push -> "*) check tilde-hookspath "$rc" "exit $rc, wanted 0" ;;
+  *) check tilde-hookspath 1 "the hook: line does not name $th/ghooks/pre-push (exit $rc)" ;;
+esac
+check tilde-hookspath-written "$([ -x "$th/ghooks/pre-push" ]; echo $?)" "no wrapper under the home directory's ghooks"
 
 # 13 — an unwritable hooks directory is exit 3 with the queue installed, not exit 1 before the
 #      summary. Skipped as root, who can write anywhere.

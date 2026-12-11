@@ -13,6 +13,8 @@
       "Bash(sh scripts/pr-queue-test.sh *)",
       "Bash(sh scripts/pr-queue-test.sh)",
       "Bash(sh scripts/pr-queue/install-test.sh)",
+      "Bash(sh scripts/hooks-test.sh *)",
+      "Bash(sh scripts/hooks-test.sh)",
       "Bash(git fetch *)",
       "Bash(git worktree *)",
       "Bash(git rebase *)",

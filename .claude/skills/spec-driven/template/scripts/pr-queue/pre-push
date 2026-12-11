@@ -35,7 +35,7 @@
 # failure than the one it prevents. So a branch outside the configured pattern, an empty pattern,
 # and an explicit bypass all allow the push. The MISSING-QUEUE case is not handled here and cannot
 # be: this file lives in the queue directory, so a deleted queue takes it with it. What allows
-# that push is the wrapper `install.sh` writes into `.git/hooks`, which execs this only if it is
+# that push is the wrapper `install.sh` writes into `.git/hooks`, which runs this only if it is
 # still there — enforcement cannot outlive the queue it enforces.
 #
 # It FAILS CLOSED on EVIDENCE. Those are different questions: consent asks whether this branch is

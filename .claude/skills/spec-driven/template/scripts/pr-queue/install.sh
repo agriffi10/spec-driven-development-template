@@ -6,8 +6,8 @@
 #
 # The queue must live OUTSIDE the repo and outside every worktree: a lock inside a worktree is
 # invisible to peers, and a lock inside the repo is a file that itself conflicts. So this copies
-# queue.sh, pre-push and PROTOCOL.md to a directory under $HOME and points a
-# .git/hooks/pre-push wrapper at the copy there.
+# queue.sh, pre-push and PROTOCOL.md to a directory under $HOME and writes a .git/hooks/pre-push
+# wrapper that runs the copy there, after the docs-lint gate of the worktree a push is made from.
 #
 # The default location is keyed on the ORIGIN URL, not the directory name, because the invariant
 # is about the remote: two checkouts of the same repo must share one queue, and two different
@@ -197,18 +197,26 @@ fi
 
 # --- the hook wrapper -------------------------------------------------------------------------
 # Linked worktrees share the common git dir's hooks, so installing here covers every session on
-# the checkout — which is the point, and also why the hook it execs fails open.
+# the checkout — which is the point, and also why the hook it runs fails open.
 #
 # The wrapper is also the ONLY place the missing-queue fail-open can live. pre-push sits inside
-# the queue directory, so a deleted queue deletes it too and no guard of its own can run; this
-# `[ -x ... ] && exec` is what actually lets the push through afterwards.
+# the queue directory, so a deleted queue deletes it too and no guard of its own can run; the
+# wrapper's `[ -x "$Q/pre-push" ]` test is what actually lets the push through afterwards.
+#
+# It is ONE wrapper with two things to run: the docs-lint gate (scripts/hooks/pre-push-gate in the
+# worktree a push is made from, when that tree has one), then the queue's hook.
+# scripts/hooks/install.sh writes the same text from its own copy, so either installer can go first
+# and neither loses the other's half. Each installer carries the text itself, because the queue
+# corpus's sweep runs a copy of this installer with no neighbouring file to read.
 # A RELATIVE core.hooksPath is refused. git resolves it against the root of the worktree the
 # hook runs from, so a wrapper written under the main worktree fires there and nowhere else: every
 # linked worktree — the agent sessions this queue exists for — pushes unenforced, while the summary
 # reports a hook installed. That is the configuration husky and lefthook write, and it was measured
 # on a linked worktree: push accepted, no output from the hook at all. The remedy is an absolute
-# path, which every worktree resolves to the same file.
-HOOKS_CFG="$(git -C "$REPO" config --get core.hooksPath || true)"
+# path, which every worktree resolves to the same file. The value is read as a PATH, the way git
+# itself reads this key, so `~/hooks` is expanded to the home directory rather than refused as
+# relative with a remedy under the checkout that does not exist. (`--type` needs git 2.18 or later.)
+HOOKS_CFG="$(git -C "$REPO" config --type=path --get core.hooksPath || true)"
 hooks_relative=0
 if [ -n "$HOOKS_CFG" ]; then
   HOOKS="$HOOKS_CFG"
@@ -221,10 +229,16 @@ HOOK="$HOOKS/pre-push"
 
 # WHOSE HOOK IS THIS? Three answers, and they are not interchangeable.
 #
-# Every wrapper this script writes declares its queue on a `Q=` line, so the question is answered
-# by reading that line rather than by searching for a path. Searching was the first attempt and it
-# is wrong in the dangerous direction twice: a foreign hook that merely mentions the directory
-# matches, and so does any queue whose path merely starts with this one.
+# A file is this template's wrapper when its SECOND line begins with `# PR_QUEUE_WRAPPER`, and only
+# then; every generation of wrapper in this repository's history carries the marker there. The
+# marker ANYWHERE was the previous rule, and it took a foreign hook for a wrapper once the user had
+# added the line this installer used to advise (it ended in the marker), then replaced that hook,
+# the user's own lines with it. scripts/hooks/install.sh decides by the same rule.
+#
+# Only for a wrapper of ours is the queue read, from its `Q=` line rather than by searching for a
+# path: searching is wrong in the dangerous direction twice, since a foreign hook that merely
+# mentions the directory matches, and so does any queue whose path merely starts with this one.
+# A wrapper with an empty `Q=` (the gate alone) is ours with no queue, and is upgraded.
 #
 # The third answer is the one that matters after an upgrade. Once a wrapper carries the marker, a
 # BARE run of this script — which picks its own path from the origin slug — would happily repoint
@@ -235,25 +249,119 @@ existing_q=""
 hook_status=installed
 [ "$hooks_relative" -eq 0 ] || hook_status=relhooks
 if [ "$hook_status" = installed ]; then mkdir -p "$HOOKS"; fi
-if [ "$hook_status" = installed ] && [ -e "$HOOK" ]; then
-  existing_q="$(sed -n 's/^Q=//p' "$HOOK" 2>/dev/null | head -1)"
-  # The value is single-quoted by the wrapper below and was bare in the generation before it, so
-  # strip either. Reading the quotes as part of the path would make this queue's own wrapper look
-  # like a stranger's and refuse to upgrade it.
-  existing_q="${existing_q#\'}"; existing_q="${existing_q%\'}"
-  existing_q="${existing_q#\"}"; existing_q="${existing_q%\"}"
-  # The generation before the Q= line named its queue only on the exec line. Read it from there,
-  # or a bare re-install over one of those wrappers — a consumer installed under PR_QUEUE_DIR, say
-  # — would pass as "ours" and be repointed at the slug path, orphaning the live queue.
-  if [ -z "$existing_q" ] && grep -q PR_QUEUE_WRAPPER "$HOOK" 2>/dev/null; then
-    existing_q="$(sed -n 's/^\[ -x "\(.*\)\/pre-push" \] && exec .*/\1/p' "$HOOK" 2>/dev/null | head -1)"
-  fi
-  if [ -n "$existing_q" ] && [ "$existing_q" != "$Q" ]; then
-    hook_status=other
-  elif [ -z "$existing_q" ] && ! grep -q PR_QUEUE_WRAPPER "$HOOK" 2>/dev/null; then
+# A dangling symlink at the path counts as a file that is there: it is not this template's wrapper,
+# so it is left alone like any other foreign hook, as scripts/hooks/install.sh leaves it.
+if [ "$hook_status" = installed ] && { [ -e "$HOOK" ] || [ -L "$HOOK" ]; }; then
+  if sed -n '2p' "$HOOK" 2>/dev/null | grep -q '^# PR_QUEUE_WRAPPER'; then
+    existing_q="$(sed -n 's/^Q=//p' "$HOOK" 2>/dev/null | head -1)"
+    # The value is single-quoted by the wrapper below and was bare in an earlier generation, so
+    # strip either. Reading the quotes as part of the path would make this queue's own wrapper look
+    # like a stranger's and refuse to upgrade it.
+    existing_q="${existing_q#\'}"; existing_q="${existing_q%\'}"
+    existing_q="${existing_q#\"}"; existing_q="${existing_q%\"}"
+    # The generation before the Q= line named its queue only on the exec line. Read it from there,
+    # or a bare re-install over one of those wrappers — a consumer installed under PR_QUEUE_DIR, say
+    # — would pass as "ours" and be repointed at the slug path, orphaning the live queue.
+    if [ -z "$existing_q" ]; then
+      existing_q="$(sed -n 's/^\[ -x "\(.*\)\/pre-push" \] && exec .*/\1/p' "$HOOK" 2>/dev/null | head -1)"
+    fi
+    if [ -n "$existing_q" ] && [ "$existing_q" != "$Q" ]; then
+      hook_status=other
+    fi
+  else
     hook_status=blocked
   fi
 fi
+
+# A symbolic link to a file that does not exist is left alone too, but saying so is what helps: it
+# is not a hook to paste into (appending to it creates the target without its executable bit).
+if [ "$hook_status" = blocked ] && [ -L "$HOOK" ] && [ ! -e "$HOOK" ]; then hook_status=dangling; fi
+
+# write_wrapper <queue directory, or empty> <destination> — the wrapper, byte for byte the text
+# scripts/hooks/install.sh writes. The second, third and fourth lines are contract: the marker is
+# the file's identity, Q= names the queue (SINGLE quotes: a path with a space would otherwise parse
+# as an assignment plus a command, and the wrapper would install cleanly and enforce nothing), and
+# GATE= says this generation runs the gate. Both the gate and the queue's hook read the pushed refs
+# from standard input, so the wrapper reads them once and gives each the whole list, and both
+# always run, so one attempt shows every reason for a refusal.
+write_wrapper() {
+  {
+    printf '%s\n' '#!/bin/sh' '# PR_QUEUE_WRAPPER — written by scripts/hooks/install.sh or scripts/pr-queue/install.sh.'
+    printf "Q='%s'\n" "$1"
+    cat <<'WRAPPER'
+GATE='scripts/hooks/pre-push-gate'
+refs="$(cat)"
+rc=0
+top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$top" ] && [ -f "$top/$GATE" ]; then
+  printf '%s\n' "$refs" | sh "$top/$GATE" "$@" || rc=1
+fi
+if [ -n "$Q" ] && [ -x "$Q/pre-push" ]; then
+  printf '%s\n' "$refs" | "$Q/pre-push" "$@" || rc=1
+fi
+exit "$rc"
+WRAPPER
+  } > "$2"
+}
+
+# print_block <queue directory, or empty> — the block for a hook of the user's own, at column 0,
+# byte for byte the text scripts/hooks/install.sh prints. The line this installer used to advise
+# cannot be extended: it ended in `exec`, so nothing after it ran, and anything before it that read
+# standard input left the queue's hook with no refs, enforcing nothing and saying nothing. The
+# block reads standard input once, gives the gate and the queue's hook the whole ref list each,
+# and fails the push when either refuses. Then it gives the same refs back on standard input, so
+# the hook's own lines after it (git-lfs's `git lfs pre-push`, say) read them as git gave them. It
+# carries no marker, so the rule above never takes a hook carrying it for a wrapper.
+BLOCK_FIRST="# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---"
+print_block() {
+  cat <<'BLOCK'
+# --- docs-lint gate and PR queue: pasted by hand from the installer's advice ---
+sdd_refs="$(cat)"
+sdd_rc=0
+sdd_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$sdd_top" ] && [ -f "$sdd_top/scripts/hooks/pre-push-gate" ]; then
+  printf '%s\n' "$sdd_refs" | sh "$sdd_top/scripts/hooks/pre-push-gate" "$@" || sdd_rc=1
+fi
+BLOCK
+  printf "sdd_q='%s'\n" "$1"
+  cat <<'BLOCK'
+if [ -n "$sdd_q" ] && [ -x "$sdd_q/pre-push" ]; then
+  printf '%s\n' "$sdd_refs" | "$sdd_q/pre-push" "$@" || sdd_rc=1
+fi
+[ "$sdd_rc" -eq 0 ] || exit 1
+[ -z "$sdd_refs" ] || exec 0<<SDD_REFS
+$sdd_refs
+SDD_REFS
+# --- end of the pasted block; the pushed refs are on standard input again, and in $sdd_refs ---
+BLOCK
+}
+
+# hook_block <hook> — the hook's lines from the block's first line through its end line: what a
+# person pasted, to compare with what this installer prints. A block from an earlier revision has a
+# different body (one with no give-back, say) and is stale, whatever its sdd_q= line says.
+hook_block() {
+  awk -v first="$BLOCK_FIRST" 'f == 0 && $0 == first { f = 1 } f { print } f && /^# --- end of the pasted block/ { exit }' "$1" 2>/dev/null
+}
+
+# A foreign hook that already carries the block is said out loud, because the block's sdd_q= line
+# is the only thing that makes it run this queue's hook: a block pasted with an empty or another
+# queue runs the gate and enforces no queue, and no push says so. It is current only when the hook
+# has exactly one sdd_q= line, that line names this queue, and the rest is the block this installer
+# prints, line for line; otherwise it must be replaced whole.
+block_verdict=none; block_n=0; block_line=""
+if [ "$hook_status" = blocked ] && grep -qxF "$BLOCK_FIRST" "$HOOK" 2>/dev/null; then
+  block_n="$(grep -c '^sdd_q=' "$HOOK" 2>/dev/null || true)"
+  block_line="$(grep '^sdd_q=' "$HOOK" 2>/dev/null | head -1 || true)"
+  if [ "$block_n" -eq 1 ] && [ "$block_line" = "sdd_q='$Q'" ] && [ "$(hook_block "$HOOK")" = "$(print_block "$Q")" ]; then
+    block_verdict=current
+  else
+    block_verdict=stale
+  fi
+fi
+# Whether to say that nothing enforces the queue: not beside a block that is current, or the
+# installer would contradict its own verdict.
+unenforced=0
+if [ "$block_verdict" != current ]; then unenforced=1; fi
 if [ "$hook_status" = installed ]; then
   # Written beside and RENAMED, for the reason the queue's own files are: `cat >` truncates the
   # existing inode, and this hook runs on every push. Measured at 300 installs, it is a zero-byte
@@ -263,22 +371,7 @@ if [ "$hook_status" = installed ]; then
   # script exit before its summary, reporting "could not install" (1 on BSD, 2 on GNU) about a
   # queue that was fully installed — where the header promises 3, "installed but the hook was NOT".
   hook_tmp="$HOOK.pr-queue.$$"
-  if cat > "$hook_tmp" <<WRAPPER
-#!/bin/sh
-# PR_QUEUE_WRAPPER — written by scripts/pr-queue/install.sh. Execs the real hook from the queue
-# directory, so enforcement disappears with the queue rather than outliving it: delete the queue
-# and this becomes a no-op, which is where the missing-queue fail-open actually lives.
-#
-# The Q= line below is this file's identity. A later install reads it to tell its own wrapper from
-# a foreign hook and from a wrapper belonging to a DIFFERENT queue. Keep it one line, first field.
-# SINGLE quotes: a path with a space would otherwise parse as an assignment plus a command, and the
-# wrapper would exit 0 — installing cleanly, saying so, and enforcing nothing. Double quotes would
-# still interpolate a \$ in the path.
-Q='$Q'
-[ -x "\$Q/pre-push" ] && exec "\$Q/pre-push" "\$@"
-exit 0
-WRAPPER
-  then
+  if write_wrapper "$Q" "$hook_tmp" 2>/dev/null; then
     chmod +x "$hook_tmp"
     mv -f "$hook_tmp" "$HOOK"
   else
@@ -328,10 +421,16 @@ else
 fi
 [ "$pattern_source" = kept ] && echo "             Pass a regex to change it, e.g.  install.sh '.'  for every branch."
 case "$hook_status" in
-  installed)  echo "  hook:      $HOOK -> $Q/pre-push" ;;
-  blocked)    echo "  hook:      $HOOK — LEFT ALONE, it is not ours; nothing is enforced until the
-             line below is added to it by hand" ;;
+  installed)  echo "  hook:      $HOOK -> $Q/pre-push"
+              echo "  gate:      scripts/hooks/pre-push-gate, run first, from the worktree a push is made from" ;;
+  blocked)    if [ "$unenforced" = 1 ]; then
+                echo "  hook:      $HOOK — LEFT ALONE, it is not ours; nothing is enforced until the
+             block below is added to it by hand"
+              else
+                echo "  hook:      $HOOK — LEFT ALONE, it is not ours; its block is current"
+              fi ;;
   other)      echo "  hook:      $HOOK — LEFT ALONE, it points at a different queue (see below)" ;;
+  dangling)   echo "  hook:      $HOOK — LEFT ALONE, it is a symbolic link to a file that does not exist" ;;
   unwritable) echo "  hook:      $HOOK — NOT WRITTEN (see below)" ;;
   relhooks)   echo "  hook:      NOT WRITTEN — core.hooksPath is relative (see below)" ;;
 esac
@@ -380,12 +479,53 @@ if [ "$hook_status" = other ]; then
   exit 3
 fi
 
+if [ "$hook_status" = dangling ]; then
+  echo
+  {
+    echo "⚠️  THE HOOK WAS NOT INSTALLED — $HOOK is a symbolic link to $(readlink "$HOOK" 2>/dev/null), which does not exist."
+    echo "   It was left alone. Remove the link and run this installer again, and it installs the wrapper:"
+    echo "       rm \"$HOOK\""
+    echo "       sh scripts/pr-queue/install.sh"
+  } >&2
+  exit 3
+fi
+
 if [ "$hook_status" = blocked ]; then
   echo
-  echo "⚠️  THE HOOK WAS NOT INSTALLED — $HOOK already exists and is not ours." >&2
-  echo "   The queue works, but nothing enforces it. Add this to that hook by hand:" >&2
-  echo >&2
-  echo "     [ -x \"$Q/pre-push\" ] && exec \"$Q/pre-push\" \"\$@\"   # PR_QUEUE_WRAPPER" >&2
-  echo >&2
+  {
+    if [ "$block_verdict" = current ]; then
+      # Nothing to do: the headline and the paste advice would contradict the verdict. Exit 3
+      # still says the hook is not this template's.
+      echo "The hook at $HOOK is not this template's wrapper and was left alone."
+      echo "  The block in that hook is current."
+      echo "  It already runs the docs-lint gate, and this queue's hook, through the pasted block."
+      echo "  The block this installer prints, for comparison:"
+    else
+    echo "⚠️  THE HOOK WAS NOT INSTALLED — $HOOK already exists and is not ours."
+    echo "   The queue works, but nothing enforces it until the block below is in that hook."
+    case "$block_verdict" in
+      stale)
+        echo "  The block in that hook must be replaced whole with the block printed below."
+        if [ "$block_n" -gt 1 ]; then names="more than one queue"
+        else
+          names="${block_line#sdd_q=}"; names="${names#\'}"; names="${names%\'}"
+          [ -n "$names" ] || names="no queue"
+        fi
+        echo "      It names: $names"
+        echo "      This installer's queue: $Q" ;;
+    esac
+    cat <<'ADVICE'
+  Paste the block below into that hook, before anything in that hook that reads standard input.
+  It reads standard input once and gives the same refs back on standard input, so the hook's own
+  lines after it read them as git gave them; they are also in $sdd_refs.
+  It replaces any line ending in "# PR_QUEUE_WRAPPER" that an earlier installer advised.
+  A hook that already carries this block is current only if it is the block printed below, line
+  for line, its sdd_q= line included; otherwise replace the whole block.
+ADVICE
+    fi
+    echo
+    print_block "$Q"
+    echo
+  } >&2
   exit 3
 fi
